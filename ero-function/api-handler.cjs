@@ -1,7 +1,5 @@
-import pg from "pg";
-import crypto from "node:crypto";
-
-const { Pool } = pg;
+const crypto = require("node:crypto");
+const { Pool } = require("pg");
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_URL && !/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL)
@@ -238,4 +236,4 @@ async function main(req, res, forcedPath) {
   return response(res, 404, { error: "route_not_found" });
 }
 
-export default main;
+module.exports = main;
