@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 const { Pool } = pg;
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_URL && !/localhost|127\\.0\\.0\\.1/.test(process.env.DATABASE_URL)
+  ssl: process.env.DATABASE_URL && !/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL)
     ? { rejectUnauthorized: true }
     : undefined,
   max: 5,
@@ -56,13 +56,13 @@ function verifyTelegramLogin(data) {
   const id = String(data.id ?? "");
   const authDate = Number(data.auth_date);
   const now = Math.floor(Date.now() / 1000);
-  if (!/^\\d{1,20}$/.test(id) || !Number.isSafeInteger(authDate) || authDate > now + 30 || now - authDate > 600) return null;
+  if (!/^\d{1,20}$/.test(id) || !Number.isSafeInteger(authDate) || authDate > now + 30 || now - authDate > 600) return null;
 
   const checkString = Object.keys(data)
     .filter(key => key !== "hash" && data[key] !== undefined && data[key] !== null)
     .sort()
     .map(key => key + "=" + String(data[key]))
-    .join("\\n");
+    .join("\n");
   const secret = crypto.createHash("sha256").update(botToken).digest();
   const expected = crypto.createHmac("sha256", secret).update(checkString).digest("hex");
   if (!safeEqualHex(data.hash, expected)) return null;
@@ -82,7 +82,7 @@ function signSession(payload) {
 }
 function readSession(req) {
   const authorization = req.headers.authorization || "";
-  const match = authorization.match(/^Bearer\\s+([A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)$/);
+  const match = authorization.match(/^Bearer\s+([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/);
   if (!match) return null;
   const parts = match[1].split(".");
   const secret = process.env.ERO_SESSION_SECRET;
@@ -94,7 +94,7 @@ function readSession(req) {
   try {
     const payload = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
     const now = Math.floor(Date.now() / 1000);
-    if (payload.aud !== "ero" || !/^\\d{1,20}$/.test(String(payload.tg)) || !Number.isInteger(payload.exp) || payload.exp <= now) return null;
+    if (payload.aud !== "ero" || !/^\d{1,20}$/.test(String(payload.tg)) || !Number.isInteger(payload.exp) || payload.exp <= now) return null;
     return String(payload.tg);
   } catch (_) { return null; }
 }
@@ -112,7 +112,7 @@ function cleanText(value, maxLength) {
 }
 
 async function main(req, res, forcedPath) {
-  const path = forcedPath || new URL(req.url, "https://localhost").pathname.replace(/\\/+$/, "") || "/";
+  const path = forcedPath || new URL(req.url, "https://localhost").pathname.replace(/\/+$/, "") || "/";
   cors(req, res);
 
   if (req.method === "OPTIONS") {
@@ -183,7 +183,7 @@ async function main(req, res, forcedPath) {
     return response(res, 201, { chat: result.rows[0] });
   }
 
-  const messagesMatch = path.match(/^\\/api\\/ero\\/chats\\/([0-9a-f-]{36})\\/messages$/i);
+  const messagesMatch = path.match(/^\/api\/ero\/chats\/([0-9a-f-]{36})\/messages$/i);
   if (messagesMatch) {
     const chatId = messagesMatch[1];
     const owned = await pool.query("SELECT id,title FROM public.ero_chats WHERE id=$1 AND owner_id=$2", [chatId, user.id]);
@@ -210,7 +210,7 @@ async function main(req, res, forcedPath) {
         "INSERT INTO public.ero_messages(chat_id,role,content) VALUES($1,$2,$3) RETURNING id,role,content,created_at",
         [chatId, role, content]
       );
-      const title = role === "user" ? content.replace(/\\s+/g, " ").slice(0, 58) : null;
+      const title = role === "user" ? content.replace(/\s+/g, " ").slice(0, 58) : null;
       if (title) {
         await pool.query(
           "UPDATE public.ero_chats SET title=CASE WHEN title='Новый диалог' THEN $2 ELSE title END, updated_at=now() WHERE id=$1",
@@ -224,7 +224,7 @@ async function main(req, res, forcedPath) {
     return response(res, 405, { error: "method_not_allowed" });
   }
 
-  const chatMatch = path.match(/^\\/api\\/ero\\/chats\\/([0-9a-f-]{36})$/i);
+  const chatMatch = path.match(/^\/api\/ero\/chats\/([0-9a-f-]{36})$/i);
   if (chatMatch && req.method === "DELETE") {
     if (!originAllowed(req)) return response(res, 403, { error: "origin_not_allowed" });
     const result = await pool.query(
