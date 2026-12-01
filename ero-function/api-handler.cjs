@@ -1,0 +1,241 @@
+import pg from "pg";
+import crypto from "node:crypto";
+
+const { Pool } = pg;
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_URL && !/localhost|127\\.0\\.0\\.1/.test(process.env.DATABASE_URL)
+    ? { rejectUnauthorized: true }
+    : undefined,
+  max: 5,
+  idleTimeoutMillis: 10000,
+  connectionTimeoutMillis: 8000
+});
+
+const ALLOWED_ORIGINS = new Set(["https://www.nettlegroup.space", "https://merekwi.github.io"]);
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+function response(res, status, data) {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.end(data === null ? "" : JSON.stringify(data));
+}
+
+function cors(req, res) {
+  const origin = req.headers.origin;
+  if (origin && ALLOWED_ORIGINS.has(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    res.setHeader("Access-Control-Max-Age", "600");
+    res.setHeader("Vary", "Origin");
+  }
+}
+function originAllowed(req) {
+  return !!req.headers.origin && ALLOWED_ORIGINS.has(req.headers.origin);
+}
+function readBody(req) {
+  if (req.body && typeof req.body === "object") return Promise.resolve(req.body);
+  if (!req.body) return Promise.resolve({});
+  if (typeof req.body === "string") {
+    try { return Promise.resolve(JSON.parse(req.body)); }
+    catch (_) { return Promise.reject(new Error("bad_json")); }
+  }
+  return Promise.reject(new Error("bad_json"));
+}
+function safeEqualHex(a, b) {
+  if (typeof a !== "string" || !/^[a-f0-9]{64}$/i.test(a)) return false;
+  const left = Buffer.from(a, "hex");
+  const right = Buffer.from(b, "hex");
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+function verifyTelegramLogin(data) {
+  const botToken = process.env.NETTLE_VERIFY_BOT_TOKEN;
+  if (!botToken || !data || typeof data !== "object" || Array.isArray(data)) return null;
+  const id = String(data.id ?? "");
+  const authDate = Number(data.auth_date);
+  const now = Math.floor(Date.now() / 1000);
+  if (!/^\\d{1,20}$/.test(id) || !Number.isSafeInteger(authDate) || authDate > now + 30 || now - authDate > 600) return null;
+
+  const checkString = Object.keys(data)
+    .filter(key => key !== "hash" && data[key] !== undefined && data[key] !== null)
+    .sort()
+    .map(key => key + "=" + String(data[key]))
+    .join("\\n");
+  const secret = crypto.createHash("sha256").update(botToken).digest();
+  const expected = crypto.createHmac("sha256", secret).update(checkString).digest("hex");
+  if (!safeEqualHex(data.hash, expected)) return null;
+
+  const first = typeof data.first_name === "string" ? data.first_name : "";
+  const last = typeof data.last_name === "string" ? data.last_name : "";
+  const displayName = (first + " " + last).trim().slice(0, 120) || "Пользователь";
+  const username = typeof data.username === "string" ? data.username.slice(0, 64) : null;
+  return { id, username, displayName };
+}
+function signSession(payload) {
+  const secret = process.env.ERO_SESSION_SECRET;
+  if (!secret || secret.length < 32) throw new Error("ERO_SESSION_SECRET is not configured correctly");
+  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature = crypto.createHmac("sha256", secret).update(encoded).digest("base64url");
+  return encoded + "." + signature;
+}
+function readSession(req) {
+  const authorization = req.headers.authorization || "";
+  const match = authorization.match(/^Bearer\\s+([A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)$/);
+  if (!match) return null;
+  const parts = match[1].split(".");
+  const secret = process.env.ERO_SESSION_SECRET;
+  if (!secret || secret.length < 32) return null;
+  const expected = crypto.createHmac("sha256", secret).update(parts[0]).digest();
+  let actual;
+  try { actual = Buffer.from(parts[1], "base64url"); } catch (_) { return null; }
+  if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
+    const now = Math.floor(Date.now() / 1000);
+    if (payload.aud !== "ero" || !/^\\d{1,20}$/.test(String(payload.tg)) || !Number.isInteger(payload.exp) || payload.exp <= now) return null;
+    return String(payload.tg);
+  } catch (_) { return null; }
+}
+async function authenticatedUser(req) {
+  const telegramId = readSession(req);
+  if (!telegramId) return null;
+  const result = await pool.query(
+    "SELECT id, telegram_id::text, telegram_username, display_name FROM public.ero_users WHERE telegram_id=$1",
+    [telegramId]
+  );
+  return result.rows[0] || null;
+}
+function cleanText(value, maxLength) {
+  return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
+}
+
+async function main(req, res, forcedPath) {
+  const path = forcedPath || new URL(req.url, "https://localhost").pathname.replace(/\\/+$/, "") || "/";
+  cors(req, res);
+
+  if (req.method === "OPTIONS") {
+    if (!originAllowed(req)) return response(res, 403, { error: "origin_not_allowed" });
+    res.statusCode = 204;
+    return res.end();
+  }
+  if (path === "/health" && req.method === "GET") {
+    await pool.query("SELECT 1");
+    return response(res, 200, { ok: true, service: "eroapi" });
+  }
+
+  if (path === "/api/ero/auth/telegram" && req.method === "POST") {
+    if (!originAllowed(req)) return response(res, 403, { error: "origin_not_allowed" });
+    const body = await readBody(req);
+    const state = cleanText(body.state, 128);
+    const identity = verifyTelegramLogin(body.user);
+    if (!/^[A-Za-z0-9_-]{24,128}$/.test(state)) return response(res, 400, { error: "invalid_login_state" });
+    if (!identity) return response(res, 401, { error: "telegram_signature_invalid_or_expired" });
+
+    const result = await pool.query(
+      "INSERT INTO public.ero_users (telegram_id, telegram_username, display_name) " +
+      "VALUES ($1, $2, $3) ON CONFLICT (telegram_id) DO UPDATE " +
+      "SET telegram_username=EXCLUDED.telegram_username, display_name=EXCLUDED.display_name, updated_at=now() " +
+      "RETURNING id, telegram_id::text, telegram_username, display_name",
+      [identity.id, identity.username, identity.displayName]
+    );
+    const user = result.rows[0];
+    const now = Math.floor(Date.now() / 1000);
+    const token = signSession({
+      tg: user.telegram_id, aud: "ero", iat: now,
+      exp: now + SESSION_TTL_SECONDS, nonce: crypto.randomBytes(12).toString("hex")
+    });
+    return response(res, 200, {
+      token,
+      state,
+      user: { telegramId: user.telegram_id, username: user.telegram_username, displayName: user.display_name }
+    });
+  }
+
+  const user = await authenticatedUser(req);
+  if (!user) return response(res, 401, { error: "authentication_required" });
+
+  if (path === "/api/ero/me" && req.method === "GET") {
+    return response(res, 200, {
+      user: { telegramId: user.telegram_id, username: user.telegram_username, displayName: user.display_name }
+    });
+  }
+
+  if (path === "/api/ero/chats" && req.method === "GET") {
+    const result = await pool.query(
+      "SELECT c.id, c.title, c.created_at, c.updated_at, COUNT(m.id)::int AS message_count " +
+      "FROM public.ero_chats c LEFT JOIN public.ero_messages m ON m.chat_id=c.id " +
+      "WHERE c.owner_id=$1 GROUP BY c.id ORDER BY c.updated_at DESC LIMIT 100",
+      [user.id]
+    );
+    return response(res, 200, { chats: result.rows });
+  }
+
+  if (path === "/api/ero/chats" && req.method === "POST") {
+    if (!originAllowed(req)) return response(res, 403, { error: "origin_not_allowed" });
+    const body = await readBody(req);
+    const title = cleanText(body.title, 100) || "Новый диалог";
+    const result = await pool.query(
+      "INSERT INTO public.ero_chats(owner_id,title) VALUES($1,$2) RETURNING id,title,created_at,updated_at",
+      [user.id, title]
+    );
+    return response(res, 201, { chat: result.rows[0] });
+  }
+
+  const messagesMatch = path.match(/^\\/api\\/ero\\/chats\\/([0-9a-f-]{36})\\/messages$/i);
+  if (messagesMatch) {
+    const chatId = messagesMatch[1];
+    const owned = await pool.query("SELECT id,title FROM public.ero_chats WHERE id=$1 AND owner_id=$2", [chatId, user.id]);
+    if (!owned.rowCount) return response(res, 404, { error: "chat_not_found" });
+
+    if (req.method === "GET") {
+      const result = await pool.query(
+        "SELECT id, role, content, created_at FROM (" +
+        "SELECT id, role, content, created_at FROM public.ero_messages " +
+        "WHERE chat_id=$1 ORDER BY created_at DESC, id DESC LIMIT 500" +
+        ") recent ORDER BY created_at ASC, id ASC",
+        [chatId]
+      );
+      return response(res, 200, { chat: owned.rows[0], messages: result.rows });
+    }
+    if (req.method === "POST") {
+      if (!originAllowed(req)) return response(res, 403, { error: "origin_not_allowed" });
+      const body = await readBody(req);
+      const role = body.role;
+      const content = cleanText(body.content, 16000);
+      if (!["user", "assistant"].includes(role) || !content) return response(res, 400, { error: "invalid_message" });
+
+      const inserted = await pool.query(
+        "INSERT INTO public.ero_messages(chat_id,role,content) VALUES($1,$2,$3) RETURNING id,role,content,created_at",
+        [chatId, role, content]
+      );
+      const title = role === "user" ? content.replace(/\\s+/g, " ").slice(0, 58) : null;
+      if (title) {
+        await pool.query(
+          "UPDATE public.ero_chats SET title=CASE WHEN title='Новый диалог' THEN $2 ELSE title END, updated_at=now() WHERE id=$1",
+          [chatId, title]
+        );
+      } else {
+        await pool.query("UPDATE public.ero_chats SET updated_at=now() WHERE id=$1", [chatId]);
+      }
+      return response(res, 201, { message: inserted.rows[0] });
+    }
+    return response(res, 405, { error: "method_not_allowed" });
+  }
+
+  const chatMatch = path.match(/^\\/api\\/ero\\/chats\\/([0-9a-f-]{36})$/i);
+  if (chatMatch && req.method === "DELETE") {
+    if (!originAllowed(req)) return response(res, 403, { error: "origin_not_allowed" });
+    const result = await pool.query(
+      "DELETE FROM public.ero_chats WHERE id=$1 AND owner_id=$2 RETURNING id",
+      [chatMatch[1], user.id]
+    );
+    if (!result.rowCount) return response(res, 404, { error: "chat_not_found" });
+    return response(res, 200, { ok: true });
+  }
+
+  return response(res, 404, { error: "route_not_found" });
+}
+
+export default main;
