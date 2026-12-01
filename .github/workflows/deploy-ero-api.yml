@@ -1,0 +1,115 @@
+name: Deploy ERO API
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ero-function/**"
+      - ".github/workflows/deploy-ero-api.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ero-api-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+      NETTLE_VERIFY_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      ERO_SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Check required secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for key in NEON_API_KEY NETTLE_VERIFY_BOT_TOKEN ERO_SESSION_SECRET; do
+            if [ -z "${!key}" ]; then
+              echo "::error::Required GitHub Actions secret is missing: $key"
+              exit 1
+            fi
+          done
+          if [ "${#ERO_SESSION_SECRET}" -lt 32 ]; then
+            echo "::error::ERO_SESSION_SECRET must be at least 32 characters."
+            exit 1
+          fi
+
+      - name: Install function dependencies
+        run: npm install --prefix ero-function --no-audit --no-fund
+
+      - name: Check backend syntax
+        run: node --check ero-function/api-handler.cjs
+
+      - name: Install Neon CLI and esbuild
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://github.com/neondatabase/neon-pkgs/releases/download/neon%408.14.0/neon-linux-x64" \
+            --output /tmp/neon
+          chmod 0755 /tmp/neon
+          sudo install -m 0755 /tmp/neon /usr/local/bin/neon
+          npm install --global esbuild
+          echo "NEON_ESBUILD_PATH=$(command -v esbuild)" >> "$GITHUB_ENV"
+          neon --version
+
+      - name: Deploy ERO API to the shared Frankfurt project
+        shell: bash
+        run: |
+          set -euo pipefail
+          neon functions deploy eroapi \
+            --src ero-function \
+            --project-id falling-rain-81241481 \
+            --branch br-divine-mud-bg4yk8bu \
+            --env "NETTLE_VERIFY_BOT_TOKEN=$NETTLE_VERIFY_BOT_TOKEN" \
+            --env "ERO_SESSION_SECRET=$ERO_SESSION_SECRET"
+
+      - name: Smoke test the function and CORS
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const base = "https://br-divine-mud-bg4yk8bu-eroapi.compute.c-9.eu-central-1.aws.neon.tech";
+          const origins = ["https://www.nettlegroup.space", "https://merekwi.github.io"];
+          const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+          let lastError;
+          for (let attempt = 1; attempt <= 10; attempt++) {
+            try {
+              const health = await fetch(base + "/health");
+              const healthData = await health.json();
+              if (!health.ok || healthData.ok !== true) throw new Error("ERO API health check failed: " + health.status);
+              for (const origin of origins) {
+                const preflight = await fetch(base + "/api/ero/me", {
+                  method: "OPTIONS",
+                  headers: {
+                    Origin: origin,
+                    "Access-Control-Request-Method": "GET",
+                    "Access-Control-Request-Headers": "authorization,content-type"
+                  }
+                });
+                if (preflight.status !== 204) throw new Error("CORS preflight failed for " + origin + ": " + preflight.status);
+                if (preflight.headers.get("access-control-allow-origin") !== origin) throw new Error("Incorrect CORS origin for " + origin);
+              }
+              console.log("ERO API health and CORS smoke tests passed.");
+              process.exit(0);
+            } catch (error) {
+              lastError = error;
+              if (attempt < 10) await wait(2000);
+            }
+          }
+          console.error("ERO API smoke test failed:", lastError?.message || lastError);
+          process.exit(1);
+          NODE
