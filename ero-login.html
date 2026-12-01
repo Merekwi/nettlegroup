@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#17131e">
+<title>ERO · NettleGroup Verify</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:22px;background:radial-gradient(circle at 50% 12%,#39264a 0,#1a1520 46%,#100e14 100%);color:#f7f1fa;font:15px/1.6 Inter,system-ui,sans-serif}.card{width:min(100%,460px);padding:34px 28px;border:1px solid #ffffff1b;border-radius:25px;background:#1c1722ed;box-shadow:0 28px 90px #0008;text-align:center}.brand{display:flex;align-items:center;justify-content:center;gap:10px;font-size:20px;font-weight:800;letter-spacing:-.5px}.mark{width:35px;height:35px;display:grid;place-items:center;border-radius:12px;background:linear-gradient(145deg,#e5c8f0,#a77bd0);color:#271a30;font-weight:900}.label{margin-top:22px;color:#b898d0;font-size:10px;letter-spacing:2px;font-weight:750}.seal{width:60px;height:60px;display:grid;place-items:center;margin:18px auto;border-radius:20px;border:1px solid #a77bd055;background:#473152;color:#e8d6f4;font-size:27px}h1{margin:0 0 9px;font-size:26px;letter-spacing:-.8px}p{margin:0;color:#aaa0b4;font-size:13px}.slot{min-height:54px;display:flex;justify-content:center;align-items:center;margin:25px 0 10px}.status{min-height:40px;color:#b4a9bf;font-size:12px;line-height:1.5}.status.error{color:#ff9aa9}.status.ok{color:#a9dfbd}.foot{margin-top:26px;padding-top:17px;border-top:1px solid #ffffff12;color:#746a80;font-size:9px;letter-spacing:1.5px}.spinner{width:17px;height:17px;border:2px solid #ffffff30;border-top-color:#c5a1e7;border-radius:50%;display:inline-block;animation:spin .8s linear infinite;vertical-align:middle;margin-right:8px}@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="brand"><span class="mark">e</span><span>ero</span></div>
+  <div class="label">NETTLEGROUP VERIFY</div>
+  <div class="seal">♙</div>
+  <h1>Вход в ERO</h1>
+  <p>Подтверди свой Telegram-аккаунт через единую систему NettleGroup Verify. После входа твои диалоги будут сохраняться в аккаунте и открываться на других устройствах.</p>
+  <div id="widget" class="slot"></div>
+  <div id="status" class="status">Подготовка безопасного входа…</div>
+  <div class="foot">ONE ACCOUNT · PRIVATE CHATS · NETTLE GROUP</div>
+</main>
+<script>
+(() => {
+  "use strict";
+  const API = "https://br-divine-mud-bg4yk8bu-eroapi.compute.c-9.eu-central-1.aws.neon.tech";
+  const APP = "https://merekwi.github.io/ero/";
+  const state = new URLSearchParams(location.search).get("state") || "";
+  const statusEl = document.getElementById("status");
+  const widget = document.getElementById("widget");
+  let busy = false;
+  function setStatus(message, kind) {
+    statusEl.className = "status " + (kind || "");
+    statusEl.textContent = message;
+  }
+
+  if (!/^[A-Za-z0-9_-]{24,128}$/.test(state)) {
+    setStatus("Ссылка входа недействительна или устарела. Вернись в ERO и начни вход заново.", "error");
+    return;
+  }
+
+  window.onTelegramAuth = async function(user) {
+    if (busy) return;
+    busy = true;
+    widget.innerHTML = '<span class="spinner"></span>';
+    setStatus("Проверяем подпись Telegram через NettleGroup Verify…");
+    try {
+      const response = await fetch(API + "/api/ero/auth/telegram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({ user, state })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.token || data.state !== state) {
+        throw new Error(data.error || "Не удалось подтвердить Telegram-аккаунт.");
+      }
+      setStatus("Аккаунт подтверждён. Возвращаемся в ERO…", "ok");
+      const target = new URL(APP);
+      target.hash = new URLSearchParams({ ero_token: data.token, ero_state: state }).toString();
+      location.replace(target.toString());
+    } catch (error) {
+      busy = false;
+      widget.innerHTML = "";
+      setStatus("Не получилось войти: " + (error.message || "ошибка соединения"), "error");
+    }
+  };
+
+  const script = document.createElement("script");
+  script.src = "https://telegram.org/js/telegram-widget.js?22";
+  script.async = true;
+  script.setAttribute("data-telegram-login", "Verify_NettleBOT");
+  script.setAttribute("data-size", "large");
+  script.setAttribute("data-userpic", "false");
+  script.setAttribute("data-onauth", "onTelegramAuth(user)");
+  widget.appendChild(script);
+  setStatus("Нажми кнопку Telegram ниже, чтобы войти.");
+})();
+</script>
+</body>
+</html>
