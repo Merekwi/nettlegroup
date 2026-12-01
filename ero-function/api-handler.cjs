@@ -122,6 +122,7 @@ function cleanMessageContent(value) {
     const payload = JSON.parse(value.slice(IMAGE_MESSAGE_PREFIX.length));
     if (!payload || typeof payload !== "object" || !Array.isArray(payload.images) || payload.images.length < 1 || payload.images.length > 2) return "";
     const text = typeof payload.text === "string" ? payload.text.slice(0, 5000) : "";
+    const imageDescription = typeof payload.imageDescription === "string" ? payload.imageDescription.slice(0, 6000) : "";
     const images = [];
     for (const image of payload.images) {
       if (typeof image !== "string") return "";
@@ -131,7 +132,7 @@ function cleanMessageContent(value) {
       if (!decoded.length || decoded.length > MAX_STORED_IMAGE_BYTES || decoded.toString("base64") !== match[1]) return "";
       images.push(image);
     }
-    return IMAGE_MESSAGE_PREFIX + JSON.stringify({ text, images });
+    return IMAGE_MESSAGE_PREFIX + JSON.stringify({ text, images, imageDescription });
   } catch (_) {
     return "";
   }
