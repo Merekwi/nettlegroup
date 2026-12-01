@@ -109,6 +109,44 @@ function cleanText(value, maxLength) {
   return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
 }
 
+const IMAGE_MESSAGE_PREFIX = "ERO_IMAGE_V1:";
+const MAX_STORED_IMAGE_BYTES = 700 * 1024;
+const MAX_IMAGE_MESSAGE_CHARS = 2050000;
+
+function cleanMessageContent(value) {
+  if (typeof value !== "string") return "";
+  if (!value.startsWith(IMAGE_MESSAGE_PREFIX)) return value.trim().slice(0, 16000);
+  if (value.length > MAX_IMAGE_MESSAGE_CHARS) return "";
+
+  try {
+    const payload = JSON.parse(value.slice(IMAGE_MESSAGE_PREFIX.length));
+    if (!payload || typeof payload !== "object" || !Array.isArray(payload.images) || payload.images.length < 1 || payload.images.length > 2) return "";
+    const text = typeof payload.text === "string" ? payload.text.slice(0, 5000) : "";
+    const images = [];
+    for (const image of payload.images) {
+      if (typeof image !== "string") return "";
+      const match = image.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/);
+      if (!match) return "";
+      const decoded = Buffer.from(match[1], "base64");
+      if (!decoded.length || decoded.length > MAX_STORED_IMAGE_BYTES || decoded.toString("base64") !== match[1]) return "";
+      images.push(image);
+    }
+    return IMAGE_MESSAGE_PREFIX + JSON.stringify({ text, images });
+  } catch (_) {
+    return "";
+  }
+}
+
+function messageTextForTitle(content) {
+  if (typeof content !== "string" || !content.startsWith(IMAGE_MESSAGE_PREFIX)) return String(content || "");
+  try {
+    const payload = JSON.parse(content.slice(IMAGE_MESSAGE_PREFIX.length));
+    return typeof payload.text === "string" && payload.text.trim() ? payload.text : "Фото";
+  } catch (_) {
+    return "Фото";
+  }
+}
+
 async function main(req, res, forcedPath) {
   const path = forcedPath || new URL(req.url, "https://localhost").pathname.replace(/\/+$/, "") || "/";
   cors(req, res);
@@ -201,14 +239,14 @@ async function main(req, res, forcedPath) {
       if (!originAllowed(req)) return response(res, 403, { error: "origin_not_allowed" });
       const body = await readBody(req);
       const role = body.role;
-      const content = cleanText(body.content, 16000);
-      if (!["user", "assistant"].includes(role) || !content) return response(res, 400, { error: "invalid_message" });
+      const content = cleanMessageContent(body.content);
+      if (!["user", "assistant"].includes(role) || !content) return response(res, 400, { error: "invalid_message_or_attachment" });
 
       const inserted = await pool.query(
         "INSERT INTO public.ero_messages(chat_id,role,content) VALUES($1,$2,$3) RETURNING id,role,content,created_at",
         [chatId, role, content]
       );
-      const title = role === "user" ? content.replace(/\s+/g, " ").slice(0, 58) : null;
+      const title = role === "user" ? messageTextForTitle(content).replace(/\s+/g, " ").slice(0, 58) : null;
       if (title) {
         await pool.query(
           "UPDATE public.ero_chats SET title=CASE WHEN title='Новый диалог' THEN $2 ELSE title END, updated_at=now() WHERE id=$1",
