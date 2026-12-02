@@ -80,7 +80,7 @@ function signSession(payload) {
 }
 function readSession(req) {
   const authorization = req.headers.authorization || "";
-  const match = authorization.match(/^Bearer\s+([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/);
+  const match = authorization.match(/^Bearer\\s+([A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)$/);
   if (!match) return null;
   const parts = match[1].split(".");
   const secret = process.env.ERO_SESSION_SECRET;
@@ -92,18 +92,86 @@ function readSession(req) {
   try {
     const payload = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
     const now = Math.floor(Date.now() / 1000);
-    if (payload.aud !== "ero" || !/^\d{1,20}$/.test(String(payload.tg)) || !Number.isInteger(payload.exp) || payload.exp <= now) return null;
-    return String(payload.tg);
+    const nettleUserId = payload.uid == null ? null : String(payload.uid);
+    const telegramId = payload.tg == null ? null : String(payload.tg);
+    if (payload.aud !== "ero" || !Number.isInteger(payload.exp) || payload.exp <= now) return null;
+    if (nettleUserId && !/^\\d{1,20}$/.test(nettleUserId)) return null;
+    if (telegramId && !/^\\d{1,20}$/.test(telegramId)) return null;
+    if (!nettleUserId && !telegramId) return null;
+    return {
+      nettleUserId,
+      telegramId,
+      displayName: typeof payload.name === "string" ? payload.name.slice(0, 120) : "Пользователь"
+    };
   } catch (_) { return null; }
 }
 async function authenticatedUser(req) {
-  const telegramId = readSession(req);
-  if (!telegramId) return null;
-  const result = await pool.query(
-    "SELECT id, telegram_id::text, telegram_username, display_name FROM public.ero_users WHERE telegram_id=$1",
-    [telegramId]
-  );
-  return result.rows[0] || null;
+  const identity = readSession(req);
+  if (!identity) return null;
+  if (!identity.nettleUserId) {
+    const result = await pool.query(
+      "SELECT id, telegram_id::text, telegram_username, display_name FROM public.ero_users WHERE telegram_id=$1",
+      [identity.telegramId]
+    );
+    return result.rows[0] || null;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const byNettle = await client.query(
+      "SELECT id,telegram_id::text,telegram_username,display_name FROM public.ero_users WHERE nettle_user_id=$1 FOR UPDATE",
+      [identity.nettleUserId]
+    );
+    const byTelegram = identity.telegramId ? await client.query(
+      "SELECT id,telegram_id::text,telegram_username,display_name,nettle_user_id FROM public.ero_users WHERE telegram_id=$1 FOR UPDATE",
+      [identity.telegramId]
+    ) : { rowCount: 0, rows: [] };
+
+    if (byNettle.rowCount) {
+      let user = byNettle.rows[0];
+      if (byTelegram.rowCount && String(byTelegram.rows[0].id) !== String(user.id)) {
+        const duplicate = byTelegram.rows[0];
+        if (duplicate.nettle_user_id && String(duplicate.nettle_user_id) !== identity.nettleUserId) {
+          throw new Error("telegram_identity_conflict");
+        }
+        await client.query("UPDATE public.ero_chats SET owner_id=$1 WHERE owner_id=$2", [user.id, duplicate.id]);
+        await client.query("DELETE FROM public.ero_users WHERE id=$1", [duplicate.id]);
+      }
+      const updated = await client.query(
+        "UPDATE public.ero_users SET telegram_id=COALESCE(telegram_id,$2),telegram_username=COALESCE($3,telegram_username),display_name=COALESCE(NULLIF($4,''),display_name),updated_at=now() WHERE id=$1 RETURNING id,telegram_id::text,telegram_username,display_name",
+        [user.id, identity.telegramId, null, identity.displayName]
+      );
+      user = updated.rows[0];
+      await client.query("COMMIT");
+      return user;
+    }
+
+    if (byTelegram.rowCount) {
+      const current = byTelegram.rows[0];
+      if (current.nettle_user_id && String(current.nettle_user_id) !== identity.nettleUserId) {
+        throw new Error("telegram_identity_conflict");
+      }
+      const updated = await client.query(
+        "UPDATE public.ero_users SET nettle_user_id=$1,display_name=COALESCE(NULLIF($3,''),display_name),updated_at=now() WHERE id=$2 RETURNING id,telegram_id::text,telegram_username,display_name",
+        [identity.nettleUserId, current.id, identity.displayName]
+      );
+      await client.query("COMMIT");
+      return updated.rows[0];
+    }
+
+    const inserted = await client.query(
+      "INSERT INTO public.ero_users(nettle_user_id,telegram_id,display_name) VALUES($1,$2,$3) RETURNING id,telegram_id::text,telegram_username,display_name",
+      [identity.nettleUserId, identity.telegramId, identity.displayName || "Пользователь"]
+    );
+    await client.query("COMMIT");
+    return inserted.rows[0];
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 function cleanText(value, maxLength) {
   return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
