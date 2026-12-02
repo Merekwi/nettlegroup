@@ -12,10 +12,10 @@
 <body>
 <main class="card">
   <div class="logo">EURO<span>MIX</span></div>
-  <p class="sub">Вход через единую систему <b>NettleGroup Verify</b>.<br>Подтвердите аккаунт Telegram, чтобы вернуться в приложение.</p>
+  <p class="sub">Вход через единую систему <b>NettleGroup Verify</b>.<br>Выберите Telegram или Google, чтобы вернуться в приложение.</p>
   <div id="widget" class="slot"></div>
   <button id="googleLogin" class="google-btn" type="button">G&nbsp; Продолжить с Google</button>
-  <div class="google-note">Google должен быть привязан к Telegram в личном кабинете Nettle Verify</div>
+  <div class="google-note">Google работает самостоятельно. Привязка Telegram необязательна.</div>
   <div id="status" class="status">Ожидаем подтверждение через Telegram.</div>
   <div class="foot">SECURE SIGN-IN · NETTLE GROUP</div>
 </main>
@@ -32,7 +32,7 @@ document.getElementById("googleLogin").addEventListener("click",()=>{
 });
 const googleError=new URLSearchParams(location.search).get("google_error");
 if(googleError==="telegram_link_required"){
-  status("Этот Google-аккаунт ещё не привязан к Telegram. Открой личный кабинет Nettle Verify, войди через Google и привяжи Telegram в разделе «Способы входа», затем повтори вход.","error");
+  status("Google-вход не завершился. Попробуй ещё раз или выбери Telegram.","error");
 }else if(googleError){
   status("Не удалось войти через Google ("+googleError+"). Повтори попытку или войди через Telegram.","error");
 }
