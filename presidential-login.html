@@ -77,7 +77,7 @@
   script.setAttribute("data-request-access", "write");
   script.setAttribute("data-onauth", "onTelegramAuth(user)");
   document.getElementById("widget").appendChild(script);
-  setStatus("Нажмите кнопку Telegram ниже, чтобы продолжить.");
+  if (!googleError) setStatus("Нажмите кнопку Telegram ниже, чтобы продолжить.");
 })();
 </script>
 </body>
