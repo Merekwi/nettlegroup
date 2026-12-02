@@ -78,7 +78,6 @@ body{min-height:100vh}
    show("В ссылке отсутствует корректный код. Открой полную ссылку, которую тебе выдали.","error");
    return;
  }
- history.replaceState(null,"",window.location.pathname);
  request("/api/auth/google/setup/check",{token}).then(result=>{
    if(!result.valid){token="";show("Ссылка уже использована или срок её действия истёк. Нужна новая ссылка.","error");return}
    show("Ссылка действительна. Введи данные из Google Cloud Console.");
