@@ -122,14 +122,83 @@ function siteNavigationAllowed(req) {
   if(!ref)return true;
   try{return new URL(ref).origin===expected}catch(_){return false}
 }
+function redirectGoogleAppError(res,app,appState,error) {
+  const page={ero:"/ero-login.html",euromix:"/euromix-login.html",presidential:"/presidential-login.html"}[app];
+  if(!page)return redirectAccount(res,{google_error:error||"google_login_failed"});
+  const target=new URL(page,process.env.SITE_ORIGIN||"https://www.nettlegroup.space");
+  if(appState)target.searchParams.set("state",appState);
+  target.searchParams.set("google_error",error||"google_login_failed");
+  res.statusCode=302;res.setHeader("Location",target.toString());res.setHeader("Cache-Control","no-store");res.end();
+}
+function redirectToLocation(res,target) {
+  res.statusCode=302;res.setHeader("Location",target);res.setHeader("Cache-Control","no-store");res.end();
+}
+function validGoogleAppState(app,state) {
+  if(!["ero","euromix","presidential"].includes(app))return false;
+  if(app==="presidential")return /^[A-Za-z0-9_-]{40,128}$/.test(state);
+  return /^[A-Za-z0-9_-]{24,128}$/.test(state);
+}
+async function completeGoogleAppLogin(res,oauthState,profile) {
+  const app=oauthState.app,appState=oauthState.app_state||"";
+  if(!app)return false;
+  if(!profile.telegram_id) {
+    redirectGoogleAppError(res,app,appState,"telegram_link_required");
+    return true;
+  }
+  const telegramId=String(profile.telegram_id),now=Math.floor(Date.now()/1000);
+  if(app==="ero") {
+    const token=issue({tg:telegramId,aud:"ero",iat:now,exp:now+30*24*60*60,nonce:crypto.randomBytes(12).toString("hex")});
+    const target=new URL("https://merekwi.github.io/ero/");
+    target.hash=new URLSearchParams({ero_token:token,ero_state:appState}).toString();
+    redirectToLocation(res,target.toString());
+    return true;
+  }
+  if(app==="euromix") {
+    const code=crypto.randomBytes(32).toString("base64url");
+    const codeHash=crypto.createHash("sha256").update(code).digest("hex");
+    await pool.query(
+      "INSERT INTO public.euromix_auth_codes(code_hash,telegram_id,expires_at) VALUES($1,$2,now()+interval '90 seconds')",
+      [codeHash,telegramId]
+    );
+    const target="euromix://auth/success?"+new URLSearchParams({code,state:appState}).toString();
+    redirectToLocation(res,target);
+    return true;
+  }
+  if(app==="presidential") {
+    if(!presidentialPool) {
+      redirectGoogleAppError(res,app,appState,"presidential_unavailable");
+      return true;
+    }
+    const code=crypto.randomBytes(32).toString("hex");
+    await presidentialPool.query(
+      "INSERT INTO telegram_login_codes(code_hash,state_hash,telegram_id,telegram_username,first_name,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '3 minutes')",
+      [digest(code),digest(appState),telegramId,profile.telegram_username||null,profile.display_name||"Пользователь"]
+    );
+    await presidentialPool.query("DELETE FROM telegram_login_codes WHERE expires_at < now()-interval '1 day'");
+    const target=new URL("/presedento-sim/",GAME_ORIGIN);
+    target.hash=new URLSearchParams({ps_login_code:code,ps_state:appState}).toString();
+    redirectToLocation(res,target.toString());
+    return true;
+  }
+  redirectGoogleAppError(res,app,appState,"google_login_failed");
+  return true;
+}
 async function startGoogleOAuth(req,res) {
   const googleConfig=await loadGoogleOAuthConfig();
   if(!googleConfig)return redirectAccount(res,{google_error:"google_not_configured"});
   if(!siteNavigationAllowed(req))return out(res,403,{error:"origin_check_failed"});
+  const url=new URL(req.url,"https://api.nettlegroup.space");
+  const app=txt(url.searchParams.get("app"),20)||null;
+  const appState=txt(url.searchParams.get("state"),128);
+  if(app&&!validGoogleAppState(app,appState))return out(res,400,{error:"invalid_google_app_state"});
+  if(!app&&url.searchParams.has("state"))return out(res,400,{error:"invalid_google_app"});
   const current=await userFor(req),mode=current?"link":"login";
   const state=crypto.randomBytes(32).toString("base64url");
   await pool.query("DELETE FROM public.oauth_login_states WHERE expires_at<now() OR consumed_at IS NOT NULL");
-  await pool.query("INSERT INTO public.oauth_login_states(state_hash,mode,user_id,expires_at) VALUES($1,$2,$3,now()+interval '10 minutes')",[digest(state),mode,current?current.id:null]);
+  await pool.query(
+    "INSERT INTO public.oauth_login_states(state_hash,mode,user_id,app,app_state,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '10 minutes')",
+    [digest(state),mode,current?current.id:null,app,app?appState:null]
+  );
   const redirectUri="https://api.nettlegroup.space/api/auth/google/callback";
   const params=new URLSearchParams({client_id:googleConfig.clientId,redirect_uri:redirectUri,response_type:"code",scope:"openid email profile",state,prompt:"select_account"});
   res.setHeader("Set-Cookie",GOOGLE_STATE_COOKIE+"="+encodeURIComponent(state)+"; Path=/api/auth/google/callback; HttpOnly; Secure; SameSite=Lax; Max-Age=600"+cookieDomainAttribute());
@@ -138,15 +207,25 @@ async function startGoogleOAuth(req,res) {
 }
 async function finishGoogleOAuth(req,res) {
   const url=new URL(req.url,"https://api.nettlegroup.space");
-  if(url.searchParams.get("error"))return redirectAccount(res,{google_error:"google_cancelled"});
   const state=url.searchParams.get("state")||"",stateCookie=cookieValue(req,GOOGLE_STATE_COOKIE);
   if(!state||state.length>256||!stateCookie)return redirectAccount(res,{google_error:"google_state_invalid"});
   const a=Buffer.from(state),b=Buffer.from(stateCookie);
   if(a.length!==b.length||!crypto.timingSafeEqual(a,b))return redirectAccount(res,{google_error:"google_state_invalid"});
-  const used=await pool.query("UPDATE public.oauth_login_states SET consumed_at=now() WHERE state_hash=$1 AND consumed_at IS NULL AND expires_at>now() RETURNING mode,user_id",[digest(state)]);
+  const used=await pool.query(
+    "UPDATE public.oauth_login_states SET consumed_at=now() WHERE state_hash=$1 AND consumed_at IS NULL AND expires_at>now() RETURNING mode,user_id,app,app_state",
+    [digest(state)]
+  );
   if(!used.rowCount)return redirectAccount(res,{google_error:"google_state_invalid"});
-  const oauthState=used.rows[0],code=url.searchParams.get("code")||"";
-  if(!code||code.length>4096)return redirectAccount(res,{google_error:"google_code_missing"});
+  const oauthState=used.rows[0];
+  if(url.searchParams.get("error")) {
+    if(oauthState.app)return redirectGoogleAppError(res,oauthState.app,oauthState.app_state,"google_cancelled");
+    return redirectAccount(res,{google_error:"google_cancelled"});
+  }
+  const code=url.searchParams.get("code")||"";
+  if(!code||code.length>4096) {
+    if(oauthState.app)return redirectGoogleAppError(res,oauthState.app,oauthState.app_state,"google_code_missing");
+    return redirectAccount(res,{google_error:"google_code_missing"});
+  }
   try {
     const googleConfig=await loadGoogleOAuthConfig();
     if(!googleConfig)throw Object.assign(new Error("google_not_configured"),{oauthCode:"google_not_configured"});
@@ -181,10 +260,15 @@ async function finishGoogleOAuth(req,res) {
     const payload={uid:String(profile.id),exp:Math.floor(Date.now()/1000)+TTL};
     if(profile.telegram_id!=null)payload.tg=String(profile.telegram_id);
     setAccountSessionCookie(res,issue(payload));
+    if(oauthState.app) {
+      await completeGoogleAppLogin(res,oauthState,profile);
+      return;
+    }
     return redirectAccount(res,{google:oauthState.mode==="link"?"linked":"success"});
   } catch(error) {
     const code=error.oauthCode||(error.code==="23505"?"google_already_linked":"google_login_failed");
     console.error("Google OAuth callback failed:",code);
+    if(oauthState.app)return redirectGoogleAppError(res,oauthState.app,oauthState.app_state,code);
     return redirectAccount(res,{google_error:code});
   }
 }
