@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#071b2b">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Cache-Control" content="no-store">
+<title>Настройка Google OAuth — Nettle Group</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="winter.css?v=2">
+<style>
+*{box-sizing:border-box}
+body{min-height:100vh}
+.setup-wrap{width:min(560px,calc(100% - 32px));margin:8vh auto;padding-bottom:48px}
+.setup-card{padding:clamp(22px,5vw,38px);border:1px solid rgba(123,93,59,.22);border-radius:24px;background:rgba(255,249,236,.94);box-shadow:0 20px 60px rgba(30,35,24,.12)}
+.setup-kicker{font-size:11px;letter-spacing:.16em;color:#b66a3b;font-weight:800}
+.setup-card h1{font:800 clamp(30px,6vw,42px)/1.08 Manrope,sans-serif;letter-spacing:-.05em;margin:12px 0}
+.setup-card p{color:#777969;line-height:1.7;font-size:14px}
+.setup-field{display:flex;flex-direction:column;gap:7px;margin:18px 0;font-size:12px;color:#696b5d;font-weight:700}
+.setup-field input{width:100%;border:1px solid #d9d1bd;border-radius:12px;background:#fffdf6;color:#282b23;padding:13px;font:500 14px 'DM Sans',sans-serif;outline:none}
+.setup-field input:focus{border-color:#bd6936;box-shadow:0 0 0 3px #bd693620}
+.setup-button{border:0;border-radius:999px;padding:13px 20px;background:#29382b;color:#fff9ec;font:700 14px 'DM Sans',sans-serif;cursor:pointer}
+.setup-button:disabled{opacity:.55;cursor:wait}
+.setup-status{padding:12px 14px;margin-top:16px;border-radius:12px;background:#eee7d8;color:#5d513d;font-size:13px;line-height:1.6}
+.setup-status.error{background:#f1ded5;color:#8a3927}
+.setup-status.success{background:#dfe9d7;color:#355237}
+.setup-small{font-size:12px!important}
+.setup-hidden{display:none!important}
+.setup-brand{display:flex;align-items:center;gap:10px;margin-bottom:18px;color:#29382b;font-weight:800;letter-spacing:.12em;font-size:12px}
+.setup-brand span{color:#bd6936}
+</style>
+</head>
+<body class="home">
+<main class="setup-wrap">
+<div class="setup-brand">NETTLE <span>GROUP</span> · БЕЗОПАСНАЯ НАСТРОЙКА</div>
+<section class="setup-card">
+<div class="setup-kicker">GOOGLE OAUTH · ПЕРВИЧНАЯ НАСТРОЙКА</div>
+<h1>Подключение входа через Google</h1>
+<p>Эта временная страница предназначена только для сохранения параметров Google OAuth. Она не открывает доступ к панели администратора или данным пользователей.</p>
+<div id="setupStatus" class="setup-status">Проверяем одноразовую ссылку…</div>
+<form id="setupForm" class="setup-hidden">
+<label class="setup-field">Google Client ID
+<input name="clientId" required maxlength="256" autocomplete="off" placeholder="...apps.googleusercontent.com">
+</label>
+<label class="setup-field">Google Client Secret
+<input name="clientSecret" type="password" required minlength="8" maxlength="512" autocomplete="new-password" placeholder="Вставь Client Secret из Google Cloud">
+</label>
+<button id="saveButton" class="setup-button" type="submit">Сохранить настройки</button>
+<p class="setup-small">Секрет будет зашифрован на сервере. После сохранения он не отображается и одноразовая ссылка перестанет работать.</p>
+</form>
+</section>
+</main>
+<script>
+(function(){
+ const API="https://api.nettlegroup.space";
+ const status=document.getElementById("setupStatus");
+ const form=document.getElementById("setupForm");
+ const button=document.getElementById("saveButton");
+ let token="";
+ function show(message,type){
+   status.textContent=message;
+   status.className="setup-status"+(type?" "+type:"");
+ }
+ async function request(path,data){
+   const response=await fetch(API+path,{
+     method:"POST",credentials:"include",
+     headers:{"Content-Type":"application/json"},
+     cache:"no-store",referrerPolicy:"no-referrer",
+     body:JSON.stringify(data)
+   });
+   let result={};try{result=await response.json()}catch(_){}
+   if(!response.ok)throw new Error(result.error||("HTTP "+response.status));
+   return result;
+ }
+ token=window.location.hash.slice(1).trim();
+ if(!/^[a-f0-9]{64}$/i.test(token)){
+   show("В ссылке отсутствует корректный код. Открой полную ссылку, которую тебе выдали.","error");
+   return;
+ }
+ history.replaceState(null,"",window.location.pathname);
+ request("/api/auth/google/setup/check",{token}).then(result=>{
+   if(!result.valid){token="";show("Ссылка уже использована или срок её действия истёк. Нужна новая ссылка.","error");return}
+   show("Ссылка действительна. Введи данные из Google Cloud Console.");
+   form.classList.remove("setup-hidden");
+ }).catch(()=>{
+   show("Не удалось проверить ссылку. Проверь соединение и попробуй открыть её ещё раз.","error");
+ });
+ form.addEventListener("submit",async event=>{
+   event.preventDefault();
+   const clientId=form.elements.clientId.value.trim();
+   const clientSecret=form.elements.clientSecret.value;
+   button.disabled=true;show("Сохраняем и шифруем настройки…");
+   try{
+     await request("/api/auth/google/setup",{token,clientId,clientSecret});
+     token="";form.reset();form.classList.add("setup-hidden");
+     show("Google OAuth настроен. Ссылка использована и больше не работает. Теперь можно перейти на страницу личного кабинета и проверить вход через Google.","success");
+     history.replaceState(null,"",window.location.pathname);
+   }catch(error){
+     if(error.message==="setup_link_invalid_or_expired"){
+       token="";form.classList.add("setup-hidden");
+       show("Ссылка уже использована или истекла. Создай новую.","error");
+     }else if(error.message==="invalid_google_oauth_config"){
+       show("Проверь Client ID и Client Secret. Client ID должен заканчиваться на .apps.googleusercontent.com.","error");
+     }else{
+       show("Не удалось сохранить настройки. "+error.message,"error");
+     }
+   }finally{button.disabled=false}
+ });
+})();
+</script>
+</body>
+</html>
