@@ -15,10 +15,10 @@
 <div class="brand">NETTLE <b>GROUP</b> · AUTH GATEWAY</div>
 <div class="seal">♙</div>
 <h1>Вход в Presidential Simulator</h1>
-<p>Подтвердите вход через Telegram. Используется знакомый бот @Verify_NettleBOT — создавать новый аккаунт бота не требуется.</p>
+<p>Войдите через Telegram или Google. Для Google не нужно заранее привязывать Telegram. Для Telegram используется знакомый бот @Verify_NettleBOT.</p>
 <div id="widget" class="slot"></div>
 <button id="googleLogin" class="google-button" type="button">G&nbsp; Продолжить с Google</button>
-<div class="google-note">Google должен быть привязан к Telegram в личном кабинете Nettle Verify</div>
+<div class="google-note">Google и Telegram работают независимо. Привязка аккаунтов необязательна.</div>
 <div id="status" class="status">Проверяем параметры безопасного входа…</div>
 <div class="hint">Telegram передаёт подтверждённые данные профиля. Код входа одноразовый, действует 3 минуты и привязан к этому окну авторизации.</div>
 </main>
@@ -42,7 +42,7 @@
   });
   const googleError = new URLSearchParams(location.search).get("google_error");
   if (googleError === "telegram_link_required") {
-    setStatus("Этот Google-аккаунт ещё не привязан к Telegram. Открой личный кабинет Nettle Verify, войди через Google и привяжи Telegram в разделе «Способы входа», затем повтори вход.", true);
+    setStatus("Не удалось завершить Google-вход. Попробуй ещё раз или выбери Telegram.", true);
   } else if (googleError) {
     setStatus("Не удалось войти через Google (" + googleError + "). Повтори попытку или войди через Telegram.", true);
   }
