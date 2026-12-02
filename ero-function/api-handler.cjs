@@ -101,7 +101,8 @@ function readSession(req) {
     return {
       nettleUserId,
       telegramId,
-      displayName: typeof payload.name === "string" ? payload.name.slice(0, 120) : "Пользователь"
+      displayName: typeof payload.name === "string" ? payload.name.slice(0, 120) : "Пользователь",
+      username: typeof payload.username === "string" ? payload.username.slice(0, 64) : null
     };
   } catch (_) { return null; }
 }
@@ -140,7 +141,7 @@ async function authenticatedUser(req) {
       }
       const updated = await client.query(
         "UPDATE public.ero_users SET telegram_id=COALESCE(telegram_id,$2),telegram_username=COALESCE($3,telegram_username),display_name=COALESCE(NULLIF($4,''),display_name),updated_at=now() WHERE id=$1 RETURNING id,telegram_id::text,telegram_username,display_name",
-        [user.id, identity.telegramId, null, identity.displayName]
+        [user.id, identity.telegramId, identity.username, identity.displayName]
       );
       user = updated.rows[0];
       await client.query("COMMIT");
