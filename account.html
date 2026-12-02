@@ -23,6 +23,8 @@
 </div>
 <section class="account-panel"><h2>Мои заказы</h2><p class="account-muted">После перевода нажмите «Я оплатил». Доступ появится только после проверки администратором.</p><div id="ticketsList" class="account-list"></div></section>
 <section id="adminPanel" class="account-panel account-admin account-hidden"><div class="account-kicker">УПРАВЛЕНИЕ</div><h2 style="margin-top:8px">Панель администратора</h2><p class="account-muted">Решения по платежам, каталог услуг, реквизиты и ручная выдача доступа.</p>
+<div class="account-sep"></div><div><h3>Вход через Google</h3><p class="account-muted">Настройка OAuth. Client Secret будет сохранён сервером в зашифрованном виде и не будет отображаться после сохранения.</p><form id="googleConfigForm" class="account-grid"><label class="account-field">Google Client ID<input id="googleClientId" name="clientId" required maxlength="256" placeholder="...apps.googleusercontent.com"></label><label class="account-field">Google Client Secret<input name="clientSecret" type="password" required minlength="8" maxlength="512" autocomplete="new-password" placeholder="Вставь Client Secret из Google Cloud"></label><div><button class="account-button" type="submit">Сохранить настройки Google</button><div id="googleConfigStatus" class="account-status">Проверяем настройки…</div></div></form></div>
+<div class="account-sep"></div>
 <h3>Заявки на оплату</h3><div id="adminTickets" class="account-list"></div>
 <div class="account-sep"></div><div class="account-grid">
 <div><h3>Добавить услугу</h3><form id="serviceForm"><label class="account-field">Код (латиницей)<input name="slug" pattern="[a-z0-9][a-z0-9-]*" required maxlength="80" placeholder="premium-access"></label><label class="account-field">Название<input name="title" required maxlength="160"></label><label class="account-field">Описание<textarea name="description" maxlength="2000"></textarea></label><label class="account-field">Цена (отображаемый текст)<input name="priceLabel" maxlength="100" placeholder="500 ₽"></label><label class="account-field">Длительность, дней (пусто — без срока)<input name="durationDays" type="number" min="1" max="36500"></label><button class="account-button" type="submit">Добавить услугу</button></form><div id="serviceStatus" class="account-status"></div></div>
@@ -55,6 +57,13 @@
    if(statusValue)el.appendChild(pill(statusValue));
    if(description){const p=document.createElement("p");p.textContent=description;el.appendChild(p)}
    return el;
+ }
+ async function loadGoogleOAuthConfig(){
+   try{
+     const data=await api("/api/admin/google-oauth");
+     $("googleClientId").value=data.clientId||"";
+     status("googleConfigStatus",data.configured?"Google OAuth настроен. Секрет сохранён зашифрованным.":"Google OAuth ещё не настроен.");
+   }catch(e){status("googleConfigStatus","Не удалось загрузить настройки Google: "+e.message,true)}
  }
  async function loadCatalog(){
    const [s,p]=await Promise.all([api("/api/services"),api("/api/payment-methods")]);
@@ -112,6 +121,7 @@
    $("telegramLinkWidget").classList.add("account-hidden");
    $("adminPanel").classList.toggle("account-hidden",!currentUser.isAdmin);
    await loadCatalog();await loadTickets();
+   if(currentUser.isAdmin)await loadGoogleOAuthConfig();
  }
  window.onTelegramAuth=async function(user){
    const target=currentUser?"identityStatus":"loginStatus";
@@ -119,6 +129,19 @@
    try{await api("/api/auth/telegram",{method:"POST",body:JSON.stringify(user)});await refresh();status("identityStatus","Telegram подключён к этому аккаунту.")}
    catch(e){const message=e.message==="telegram_already_linked"?"Этот Telegram уже привязан к другому аккаунту.":e.message==="admin_identity_link_requires_admin_session"?"Для привязки администраторского Telegram сначала войдите через него.":"Не удалось войти через Telegram: "+e.message;status(target,message,true)}
  };
+ $("googleConfigForm").addEventListener("submit",async e=>{
+   e.preventDefault();
+   const form=e.currentTarget,button=form.querySelector('button[type="submit"]');
+   const clientId=form.elements.clientId.value.trim(),clientSecret=form.elements.clientSecret.value;
+   button.disabled=true;status("googleConfigStatus","Сохраняем настройки Google…");
+   try{
+     await api("/api/admin/google-oauth",{method:"POST",body:JSON.stringify({clientId,clientSecret})});
+     form.elements.clientSecret.value="";
+     status("googleConfigStatus","Готово. Google OAuth настроен, секрет хранится в зашифрованном виде.");
+   }catch(err){
+     status("googleConfigStatus",err.message==="invalid_google_oauth_config"?"Проверь Client ID и Client Secret.":"Не удалось сохранить: "+err.message,true);
+   }finally{button.disabled=false}
+ });
  $("googleLoginBtn").addEventListener("click",()=>{window.location.href=API_BASE+"/api/auth/google/start"});
  $("googleLinkBtn").addEventListener("click",()=>{window.location.href=API_BASE+"/api/auth/google/start"});
  $("linkTelegramBtn").addEventListener("click",()=>{$("telegramLinkWidget").classList.remove("account-hidden");widget("telegramLinkWidget")});
