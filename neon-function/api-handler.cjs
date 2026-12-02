@@ -145,7 +145,7 @@ async function completeGoogleAppLogin(res,oauthState,profile) {
   const displayName=profile.display_name||"Пользователь",username=profile.telegram_username||null;
   const now=Math.floor(Date.now()/1000);
   if(app==="ero") {
-    const payload={uid:userId,aud:"ero",name:displayName,iat:now,exp:now+30*24*60*60,nonce:crypto.randomBytes(12).toString("hex")};
+    const payload={uid:userId,aud:"ero",name:displayName,username:username,iat:now,exp:now+30*24*60*60,nonce:crypto.randomBytes(12).toString("hex")};
     if(telegramId)payload.tg=telegramId;
     const token=issue(payload);
     const target=new URL("https://merekwi.github.io/ero/");
