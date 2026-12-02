@@ -78,6 +78,32 @@ function cookieValue(req,name) {
   if(!item)return "";
   try{return decodeURIComponent(item.slice(name.length+1))}catch(_){return ""}
 }
+
+function googleSecretKey() {
+  const root=process.env.SESSION_SECRET;
+  if(!root||root.length<32)throw new Error("SESSION_SECRET must be at least 32 characters");
+  return crypto.createHash("sha256").update("nettlegroup-google-oauth-v1:"+root).digest();
+}
+function encryptGoogleSecret(secret) {
+  const iv=crypto.randomBytes(12);
+  const cipher=crypto.createCipheriv("aes-256-gcm",googleSecretKey(),iv);
+  cipher.setAAD(Buffer.from("nettlegroup-google-oauth-v1"));
+  const encrypted=Buffer.concat([cipher.update(secret,"utf8"),cipher.final()]);
+  return {ciphertext:encrypted.toString("base64url"),iv:iv.toString("base64url"),tag:cipher.getAuthTag().toString("base64url")};
+}
+function decryptGoogleSecret(row) {
+  const decipher=crypto.createDecipheriv("aes-256-gcm",googleSecretKey(),Buffer.from(row.secret_iv,"base64url"));
+  decipher.setAAD(Buffer.from("nettlegroup-google-oauth-v1"));
+  decipher.setAuthTag(Buffer.from(row.secret_tag,"base64url"));
+  return Buffer.concat([decipher.update(Buffer.from(row.secret_ciphertext,"base64url")),decipher.final()]).toString("utf8");
+}
+async function loadGoogleOAuthConfig() {
+  const r=await pool.query("SELECT client_id,secret_ciphertext,secret_iv,secret_tag FROM public.google_oauth_settings WHERE id=1");
+  if(r.rowCount)return {clientId:r.rows[0].client_id,clientSecret:decryptGoogleSecret(r.rows[0])};
+  if(process.env.GOOGLE_CLIENT_ID&&process.env.GOOGLE_CLIENT_SECRET)return {clientId:process.env.GOOGLE_CLIENT_ID,clientSecret:process.env.GOOGLE_CLIENT_SECRET};
+  return null;
+}
+
 function cookieDomainAttribute() {
   return process.env.COOKIE_DOMAIN ? "; Domain="+process.env.COOKIE_DOMAIN : "";
 }
@@ -97,14 +123,15 @@ function siteNavigationAllowed(req) {
   try{return new URL(ref).origin===expected}catch(_){return false}
 }
 async function startGoogleOAuth(req,res) {
-  if(!process.env.GOOGLE_CLIENT_ID||!process.env.GOOGLE_CLIENT_SECRET)return redirectAccount(res,{google_error:"google_not_configured"});
+  const googleConfig=await loadGoogleOAuthConfig();
+  if(!googleConfig)return redirectAccount(res,{google_error:"google_not_configured"});
   if(!siteNavigationAllowed(req))return out(res,403,{error:"origin_check_failed"});
   const current=await userFor(req),mode=current?"link":"login";
   const state=crypto.randomBytes(32).toString("base64url");
   await pool.query("DELETE FROM public.oauth_login_states WHERE expires_at<now() OR consumed_at IS NOT NULL");
   await pool.query("INSERT INTO public.oauth_login_states(state_hash,mode,user_id,expires_at) VALUES($1,$2,$3,now()+interval '10 minutes')",[digest(state),mode,current?current.id:null]);
-  const redirectUri=process.env.GOOGLE_REDIRECT_URI||"https://api.nettlegroup.space/api/auth/google/callback";
-  const params=new URLSearchParams({client_id:process.env.GOOGLE_CLIENT_ID,redirect_uri:redirectUri,response_type:"code",scope:"openid email profile",state,prompt:"select_account"});
+  const redirectUri="https://api.nettlegroup.space/api/auth/google/callback";
+  const params=new URLSearchParams({client_id:googleConfig.clientId,redirect_uri:redirectUri,response_type:"code",scope:"openid email profile",state,prompt:"select_account"});
   res.setHeader("Set-Cookie",GOOGLE_STATE_COOKIE+"="+encodeURIComponent(state)+"; Path=/api/auth/google/callback; HttpOnly; Secure; SameSite=Lax; Max-Age=600"+cookieDomainAttribute());
   res.setHeader("Location","https://accounts.google.com/o/oauth2/v2/auth?"+params.toString());
   res.setHeader("Cache-Control","no-store");res.statusCode=302;res.end();
@@ -121,8 +148,10 @@ async function finishGoogleOAuth(req,res) {
   const oauthState=used.rows[0],code=url.searchParams.get("code")||"";
   if(!code||code.length>4096)return redirectAccount(res,{google_error:"google_code_missing"});
   try {
-    const redirectUri=process.env.GOOGLE_REDIRECT_URI||"https://api.nettlegroup.space/api/auth/google/callback";
-    const tokenResponse=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({code,client_id:process.env.GOOGLE_CLIENT_ID||"",client_secret:process.env.GOOGLE_CLIENT_SECRET||"",redirect_uri:redirectUri,grant_type:"authorization_code"})});
+    const googleConfig=await loadGoogleOAuthConfig();
+    if(!googleConfig)throw Object.assign(new Error("google_not_configured"),{oauthCode:"google_not_configured"});
+    const redirectUri="https://api.nettlegroup.space/api/auth/google/callback";
+    const tokenResponse=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({code,client_id:googleConfig.clientId,client_secret:googleConfig.clientSecret,redirect_uri:redirectUri,grant_type:"authorization_code"})});
     if(!tokenResponse.ok)throw Object.assign(new Error("google_exchange_failed"),{oauthCode:"google_exchange_failed"});
     const tokens=await tokenResponse.json();
     if(!tokens.id_token)throw Object.assign(new Error("google_token_missing"),{oauthCode:"google_token_missing"});
@@ -130,7 +159,7 @@ async function finishGoogleOAuth(req,res) {
     if(!infoResponse.ok)throw Object.assign(new Error("google_token_invalid"),{oauthCode:"google_token_invalid"});
     const claims=await infoResponse.json(),emailVerified=claims.email_verified===true||claims.email_verified==="true";
     const issuerOk=claims.iss==="accounts.google.com"||claims.iss==="https://accounts.google.com";
-    if(!issuerOk||claims.aud!==process.env.GOOGLE_CLIENT_ID||Number(claims.exp||0)<=Math.floor(Date.now()/1000)||!claims.sub||typeof claims.sub!=="string"||!claims.email||!emailVerified)
+    if(!issuerOk||claims.aud!==googleConfig.clientId||Number(claims.exp||0)<=Math.floor(Date.now()/1000)||!claims.sub||typeof claims.sub!=="string"||!claims.email||!emailVerified)
       throw Object.assign(new Error("google_profile_invalid"),{oauthCode:"google_profile_invalid"});
     const googleSub=txt(claims.sub,255),email=txt(claims.email,320).toLowerCase();
     const displayName=txt(claims.name,160)||email.split("@")[0]||"Пользователь";
@@ -2253,6 +2282,30 @@ async function main(req,res,forcedPath) {
     }
 
     return out(res,404,{error:"not_found"});
+  }
+  if (path === "/api/admin/google-oauth" && req.method === "GET") {
+    if(!sameOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const u=await userFor(req);
+    if(!u)return out(res,401,{error:"authentication_required"});
+    if(!u.is_admin)return out(res,403,{error:"admin_required"});
+    const r=await pool.query("SELECT client_id,updated_at FROM public.google_oauth_settings WHERE id=1");
+    return out(res,200,{configured:!!r.rowCount,clientId:r.rows[0]?.client_id||"",updatedAt:r.rows[0]?.updated_at||null});
+  }
+  if (path === "/api/admin/google-oauth" && req.method === "POST") {
+    if(!sameOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const u=await userFor(req);
+    if(!u)return out(res,401,{error:"authentication_required"});
+    if(!u.is_admin)return out(res,403,{error:"admin_required"});
+    const d=await readBody(req),clientId=txt(d.clientId,256),clientSecret=txt(d.clientSecret,512);
+    if(!/^[^\\s]{20,256}\\.apps\\.googleusercontent\\.com$/.test(clientId)||clientSecret.length<8||clientSecret.length>512)
+      return out(res,400,{error:"invalid_google_oauth_config"});
+    const encrypted=encryptGoogleSecret(clientSecret);
+    await pool.query(
+      "INSERT INTO public.google_oauth_settings(id,client_id,secret_ciphertext,secret_iv,secret_tag,updated_by,updated_at) VALUES(1,$1,$2,$3,$4,$5,now()) "+
+      "ON CONFLICT(id) DO UPDATE SET client_id=EXCLUDED.client_id,secret_ciphertext=EXCLUDED.secret_ciphertext,secret_iv=EXCLUDED.secret_iv,secret_tag=EXCLUDED.secret_tag,updated_by=EXCLUDED.updated_by,updated_at=now()",
+      [clientId,encrypted.ciphertext,encrypted.iv,encrypted.tag,u.id]
+    );
+    return out(res,200,{ok:true,configured:true,clientId});
   }
   if (path === "/api/auth/google/start" && req.method === "GET") {
     return startGoogleOAuth(req,res);
