@@ -26,3 +26,7 @@ CREATE TABLE IF NOT EXISTS public.google_oauth_settings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_by BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL
 );
+
+-- Optional app-specific return context for Google sign-in from Verify-connected portals.
+ALTER TABLE public.oauth_login_states ADD COLUMN IF NOT EXISTS app TEXT;
+ALTER TABLE public.oauth_login_states ADD COLUMN IF NOT EXISTS app_state TEXT;
