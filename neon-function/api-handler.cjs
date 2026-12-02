@@ -2349,7 +2349,7 @@ async function main(req,res,forcedPath) {
         await client.query("UPDATE game_saves SET status='finished',updated_at=now() WHERE owner_user_id=$1 AND status='active'",[gameUser.owner_key]);
         const saveResult = await client.query(
           "INSERT INTO game_saves(owner_user_id,save_name,country_id,president_name,president_age,president_bio,game_date,game_datetime,time_speed,last_simulated_at,last_month_processed,turn_number,state,status) VALUES($1,$2,$3,$4,$5,$6,$7::date,$7::date + time '08:00',1,now(),date_trunc('month',$7::date)::date,1,$8::jsonb,'active') RETURNING id,save_name,president_name,president_age,president_bio,game_date,game_datetime,time_speed,last_simulated_at,last_month_processed,calendar_paused,turn_number,state,status",
-          [gameUser.telegram_id,campaignTitle,country.id,president,age,bio,yearDate,JSON.stringify(state)]
+          [gameUser.owner_key,campaignTitle,country.id,president,age,bio,yearDate,JSON.stringify(state)]
         );
         const save = saveResult.rows[0];
         for (let i=0;i<ministerNames.length;i++) {
