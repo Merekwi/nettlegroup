@@ -13,9 +13,10 @@
 <header class="nav"><a class="brand" href="index.html" aria-label="Nettle Group — главная"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M8 31C5 17 12 7 27 5c1 14-5 23-19 26Z"/><path d="M10 32C19 21 24 15 28 7"/></svg></span><span class="brand-type">NETTLE<span>GROUP</span></span></a><nav><a href="index.html#projects">Проекты</a><a href="index.html#about">О группе</a><a href="index.html#contacts">Контакты</a></nav><a class="nav-button" href="index.html">На главную <span>↗</span></a></header>
 <main class="account-main">
 <div class="account-kicker">NETTLE GROUP · ЛИЧНОЕ ПРОСТРАНСТВО</div><h1>Ваши проекты.<br><em>Ваш доступ.</em></h1><p class="account-intro">Войдите через Telegram, чтобы создавать заявки, видеть статус оплаты и управлять доступами, если у вас есть права администратора.</p>
-<section id="loginPanel" class="account-panel"><h2>Войти через Telegram</h2><p class="account-muted">Авторизация проверяется сервером. Мы не просим пароль от Telegram.</p><div id="telegramWidget" class="telegram-slot"></div><div id="loginStatus" class="account-status">Если Telegram показывает «Bot domain invalid», откройте @BotFather → /setdomain → выберите @Verify_NettleBOT и укажите только www.nettlegroup.space — без https:// и пути. Не указывайте api.nettlegroup.space: это адрес API.</div></section>
+<section id="loginPanel" class="account-panel"><h2>Войти или зарегистрироваться</h2><p class="account-muted">Выберите удобный способ входа. Для Telegram мы проверяем подпись виджета на сервере, пароль от аккаунта не требуется.</p><button id="googleLoginBtn" class="account-button secondary" type="button">G&nbsp; Продолжить с Google</button><div class="account-sep"></div><div id="telegramWidget" class="telegram-slot"></div><div id="loginStatus" class="account-status">Telegram: если появится «Bot domain invalid», в @BotFather используйте /setdomain для @Verify_NettleBOT и укажите www.nettlegroup.space без https:// и пути.</div></section>
 <section id="dashboard" class="account-hidden">
 <div class="account-panel account-user"><div><div class="account-kicker">ВЫ ВОШЛИ</div><h2 id="welcomeName" style="margin:8px 0 5px">Личный кабинет</h2><div id="welcomeMeta" class="account-muted"></div></div><button id="logoutBtn" class="account-button secondary">Выйти</button></div>
+<section class="account-panel"><h2>Способы входа</h2><p class="account-muted">Привяжите оба способа к одному профилю, чтобы входить через Telegram или Google без создания дубликатов.</p><div class="account-actions"><button id="googleLinkBtn" class="account-button secondary" type="button">Привязать Google</button><button id="linkTelegramBtn" class="account-button secondary" type="button">Привязать Telegram</button></div><div id="telegramLinkWidget" class="telegram-slot account-hidden"></div><div id="identityStatus" class="account-status"></div></section>
 <div class="account-grid">
 <section class="account-panel"><h2>Оформить заявку</h2><form id="orderForm"><label class="account-field">Услуга<select id="serviceSelect" required></select></label><label class="account-field">Способ оплаты<select id="paymentSelect" required></select></label><label class="account-field">Комментарий (необязательно)<textarea id="orderComment" maxlength="1000" placeholder="Дополнительная информация"></textarea></label><button class="account-button" type="submit">Создать заказ</button></form><div id="orderStatus" class="account-status"></div></section>
 <section class="account-panel"><h2>Способы оплаты</h2><div id="paymentInfo" class="account-list"><p class="account-muted">Загрузка…</p></div></section>
@@ -101,26 +102,56 @@
    const data=await api("/api/session");
    if(!data.authenticated){currentUser=null;$("loginPanel").classList.remove("account-hidden");$("dashboard").classList.add("account-hidden");return}
    currentUser=data.user;$("loginPanel").classList.add("account-hidden");$("dashboard").classList.remove("account-hidden");
-   $("welcomeName").textContent=currentUser.displayName||"Личный кабинет";$("welcomeMeta").textContent="@"+(currentUser.username||"telegram")+" · ID "+currentUser.telegramId+(currentUser.isAdmin?" · Администратор":"");
+   $("welcomeName").textContent=currentUser.displayName||"Личный кабинет";
+   const identityMeta=[currentUser.email,currentUser.telegramId?"Telegram ID "+currentUser.telegramId:null,currentUser.isAdmin?"Администратор":null].filter(Boolean);
+   $("welcomeMeta").textContent=identityMeta.join(" · ")||"Аккаунт Nettle Group";
+   $("googleLinkBtn").textContent=currentUser.googleLinked?"Google подключён":"Привязать Google";
+   $("googleLinkBtn").disabled=!!currentUser.googleLinked;
+   $("linkTelegramBtn").textContent=currentUser.telegramLinked?"Telegram подключён":"Привязать Telegram";
+   $("linkTelegramBtn").disabled=!!currentUser.telegramLinked;
+   $("telegramLinkWidget").classList.add("account-hidden");
    $("adminPanel").classList.toggle("account-hidden",!currentUser.isAdmin);
    await loadCatalog();await loadTickets();
  }
  window.onTelegramAuth=async function(user){
-   status("loginStatus","Проверяем подпись Telegram…");
-   try{await api("/api/auth/telegram",{method:"POST",body:JSON.stringify(user)});await refresh()}
-   catch(e){status("loginStatus","Не удалось войти. Проверьте домен Telegram-виджета и развертывание API. "+e.message,true)}
+   const target=currentUser?"identityStatus":"loginStatus";
+   status(target,"Проверяем подпись Telegram…");
+   try{await api("/api/auth/telegram",{method:"POST",body:JSON.stringify(user)});await refresh();status("identityStatus","Telegram подключён к этому аккаунту.")}
+   catch(e){const message=e.message==="telegram_already_linked"?"Этот Telegram уже привязан к другому аккаунту.":e.message==="admin_identity_link_requires_admin_session"?"Для привязки администраторского Telegram сначала войдите через него.":"Не удалось войти через Telegram: "+e.message;status(target,message,true)}
  };
+ $("googleLoginBtn").addEventListener("click",()=>{window.location.href=API_BASE+"/api/auth/google/start"});
+ $("googleLinkBtn").addEventListener("click",()=>{window.location.href=API_BASE+"/api/auth/google/start"});
+ $("linkTelegramBtn").addEventListener("click",()=>{$("telegramLinkWidget").classList.remove("account-hidden");widget("telegramLinkWidget")});
  $("logoutBtn").addEventListener("click",async()=>{try{await api("/api/auth/logout",{method:"POST",body:"{}"});await refresh()}catch(e){alert(e.message)}});
  $("orderForm").addEventListener("submit",async e=>{e.preventDefault();try{const r=await api("/api/tickets",{method:"POST",body:JSON.stringify({serviceId:$("serviceSelect").value,paymentMethodId:$("paymentSelect").value,comment:$("orderComment").value})});status("orderStatus","Заказ "+r.ticket.order_code+" создан. Следуйте инструкции по оплате.");$("orderComment").value="";await loadTickets()}catch(e){status("orderStatus","Не удалось создать заказ: "+e.message,true)}});
  $("serviceForm").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget;const btn=form.querySelector('button[type="submit"]');if(btn.disabled)return;const f=new FormData(form);btn.disabled=true;try{await api("/api/admin/services",{method:"POST",body:JSON.stringify({slug:f.get("slug"),title:f.get("title"),description:f.get("description"),priceLabel:f.get("priceLabel"),durationDays:f.get("durationDays")||null})});form.reset();status("serviceStatus","Услуга добавлена.");await loadCatalog()}catch(err){const message=err.message==="service_slug_already_exists"?"Этот код уже занят: услуга с таким кодом уже создана. Укажите другой код.":err.message;status("serviceStatus","Ошибка: "+message,true)}finally{btn.disabled=false}});
  $("paymentForm").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form);try{await api("/api/admin/payment-methods",{method:"POST",body:JSON.stringify({title:f.get("title"),instructions:f.get("instructions"),paymentDetails:f.get("paymentDetails")})});form.reset();status("paymentStatus","Способ оплаты добавлен.");await loadCatalog()}catch(err){status("paymentStatus","Ошибка: "+err.message,true)}});
  $("grantForm").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form);try{await api("/api/admin/grants",{method:"POST",body:JSON.stringify({telegramId:f.get("telegramId"),serviceId:f.get("serviceId")||null,durationDays:f.get("durationDays")||null,note:f.get("note")})});form.reset();status("grantStatus","Доступ выдан.");}catch(err){status("grantStatus","Ошибка: "+err.message,true)}});
- async function widget(){
+ function widget(targetId="telegramWidget"){
+   const target=$(targetId);if(!target||target.dataset.widgetLoaded==="true")return;target.dataset.widgetLoaded="true";
    const script=document.createElement("script");script.src="https://telegram.org/js/telegram-widget.js?22";script.async=true;
    script.setAttribute("data-telegram-login","Verify_NettleBOT");script.setAttribute("data-size","large");script.setAttribute("data-userpic","false");script.setAttribute("data-request-access","write");script.setAttribute("data-onauth","onTelegramAuth(user)");
-   $("telegramWidget").appendChild(script);
+   target.appendChild(script);
  }
- refresh().then(()=>{if(!currentUser)widget()}).catch(()=>{status("loginStatus","API пока не отвечает. Сначала разверните backend и настройте серверные секреты.")});
+ refresh().then(()=>{
+   const query=new URLSearchParams(window.location.search);
+   if(query.get("google")==="success")status("identityStatus","Вход через Google выполнен.");
+   if(query.get("google")==="linked")status("identityStatus","Google привязан к вашему аккаунту.");
+   const errors={
+     google_not_configured:"Вход через Google пока не настроен на сервере.",
+     google_cancelled:"Вход через Google отменён.",
+     google_state_invalid:"Сеанс Google устарел. Повторите вход.",
+     google_code_missing:"Google не вернул код авторизации. Повторите попытку.",
+     google_exchange_failed:"Не удалось обменять код авторизации Google.",
+     google_token_missing:"Google не вернул токен подтверждения.",
+     google_token_invalid:"Не удалось проверить ответ Google.",
+     google_profile_invalid:"Google не подтвердил адрес электронной почты.",
+     google_already_linked:"Этот Google-аккаунт уже привязан к другому профилю.",
+     google_login_failed:"Не удалось выполнить вход через Google."
+   };
+   const error=query.get("google_error");if(error)status(currentUser?"identityStatus":"loginStatus",errors[error]||"Ошибка входа через Google.",true);
+   if(!currentUser)widget();
+ }).catch(()=>{status("loginStatus","API пока не отвечает. Проверьте развертывание backend и серверные настройки.")});
 })();
 </script>
 <script src="winter.js?v=2" defer></script>
