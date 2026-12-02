@@ -2297,7 +2297,7 @@ async function main(req,res,forcedPath) {
     if(!u)return out(res,401,{error:"authentication_required"});
     if(!u.is_admin)return out(res,403,{error:"admin_required"});
     const d=await readBody(req),clientId=txt(d.clientId,256),clientSecret=txt(d.clientSecret,512);
-    if(!/^[^\\s]{20,256}\\.apps\\.googleusercontent\\.com$/.test(clientId)||clientSecret.length<8||clientSecret.length>512)
+    if(!/^\\S{20,256}\\.apps\\.googleusercontent\\.com$/.test(clientId)||clientSecret.length<8||clientSecret.length>512)
       return out(res,400,{error:"invalid_google_oauth_config"});
     const encrypted=encryptGoogleSecret(clientSecret);
     await pool.query(
