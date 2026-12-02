@@ -4,13 +4,34 @@
 
 CREATE TABLE IF NOT EXISTS public.user_profiles (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  telegram_id BIGINT NOT NULL UNIQUE,
+  telegram_id BIGINT UNIQUE,
   telegram_username TEXT,
   display_name TEXT,
   is_admin BOOLEAN NOT NULL DEFAULT FALSE,
+  google_sub TEXT,
+  email TEXT,
+  avatar_url TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS user_profiles_google_sub_key
+  ON public.user_profiles (google_sub) WHERE google_sub IS NOT NULL;
+CREATE INDEX IF NOT EXISTS user_profiles_email_idx
+  ON public.user_profiles (lower(email)) WHERE email IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS public.oauth_login_states (
+  state_hash TEXT PRIMARY KEY,
+  mode TEXT NOT NULL CHECK (mode IN ('login','link')),
+  user_id BIGINT REFERENCES public.user_profiles(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK ((mode = 'login' AND user_id IS NULL) OR (mode = 'link' AND user_id IS NOT NULL))
+);
+
+CREATE INDEX IF NOT EXISTS oauth_login_states_expiry_idx
+  ON public.oauth_login_states (expires_at) WHERE consumed_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS public.service_catalog (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
