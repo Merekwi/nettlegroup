@@ -131,10 +131,12 @@ CREATE INDEX IF NOT EXISTS audit_logs_created_idx ON public.audit_logs(created_a
 -- database/migrations/2026-11-26-euromix-auth-codes.sql.
 CREATE TABLE IF NOT EXISTS public.euromix_auth_codes (
   code_hash TEXT PRIMARY KEY,
-  telegram_id BIGINT NOT NULL REFERENCES public.user_profiles(telegram_id) ON DELETE CASCADE,
+  user_id BIGINT REFERENCES public.user_profiles(id) ON DELETE CASCADE,
+  telegram_id BIGINT REFERENCES public.user_profiles(telegram_id) ON DELETE CASCADE,
   expires_at TIMESTAMPTZ NOT NULL,
   consumed_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT euromix_auth_codes_identity_check CHECK (user_id IS NOT NULL OR telegram_id IS NOT NULL)
 );
 
 CREATE INDEX IF NOT EXISTS euromix_auth_codes_expiry_idx
