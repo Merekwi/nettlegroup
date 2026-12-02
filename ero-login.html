@@ -15,10 +15,10 @@
   <div class="label">NETTLEGROUP VERIFY</div>
   <div class="seal">♙</div>
   <h1>Вход в ERO</h1>
-  <p>Подтверди свой Telegram-аккаунт через единую систему NettleGroup Verify. После входа твои диалоги будут сохраняться в аккаунте и открываться на других устройствах.</p>
+  <p>Выбери удобный способ входа: Telegram или Google. После авторизации твои диалоги будут сохраняться в аккаунте и открываться на других устройствах.</p>
   <div id="widget" class="slot"></div>
   <button id="googleLogin" class="google-button" type="button">G&nbsp; Продолжить с Google</button>
-  <div class="google-note">Google должен быть привязан к Telegram в личном кабинете Nettle Verify</div>
+  <div class="google-note">Для Google-входа привязка Telegram не требуется.</div>
   <div id="status" class="status">Подготовка безопасного входа…</div>
   <div class="foot">ONE ACCOUNT · PRIVATE CHATS · NETTLE GROUP</div>
 </main>
@@ -48,7 +48,7 @@
   });
   const googleError = new URLSearchParams(location.search).get("google_error");
   if (googleError === "telegram_link_required") {
-    setStatus("Этот Google-аккаунт ещё не привязан к Telegram. Открой личный кабинет Nettle Verify, войди через Google и привяжи Telegram в разделе «Способы входа», затем повтори вход.", "error");
+    setStatus("Не удалось завершить Google-вход. Попробуй ещё раз или выбери вход через Telegram.", "error");
   } else if (googleError) {
     setStatus("Не удалось войти через Google (" + googleError + "). Повтори попытку или войди через Telegram.", "error");
   }
@@ -88,7 +88,7 @@
   script.setAttribute("data-userpic", "false");
   script.setAttribute("data-onauth", "onTelegramAuth(user)");
   widget.appendChild(script);
-  if (!googleError) setStatus("Нажми кнопку Telegram ниже, чтобы войти.");
+  if (!googleError) setStatus("Нажми кнопку Telegram или Google, чтобы войти.");
   // Telegram's legacy Login Widget stays empty when the site domain has not
   // been linked to this bot in @BotFather with /setdomain.
   script.onerror = function() {
