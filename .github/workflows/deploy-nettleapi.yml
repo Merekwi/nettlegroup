@@ -172,7 +172,22 @@ jobs:
               if (!setupCheck.ok || setupCheckData.valid !== false) {
                 throw new Error("Google OAuth setup check endpoint returned an unexpected response");
               }
-              console.log("API smoke test passed: native and custom domain CORS/session endpoints");
+              for (const [app, appState] of [
+                ["ero", "e".repeat(32)],
+                ["euromix", "u".repeat(64)],
+                ["presidential", "p".repeat(48)],
+              ]) {
+                const params = new URLSearchParams({ app, state: appState });
+                const oauthStart = await fetch(customBase + "/api/auth/google/start?" + params, {
+                  redirect: "manual",
+                  headers: { Referer: origin + "/" + app + "-login.html" },
+                });
+                const location = oauthStart.headers.get("location") || "";
+                if (oauthStart.status !== 302 || !location.startsWith("https://accounts.google.com/o/oauth2/v2/auth?")) {
+                  throw new Error("Google sign-in start failed for app " + app + ": HTTP " + oauthStart.status);
+                }
+              }
+              console.log("API smoke test passed: native/custom domain, session, Google setup and all app OAuth starts");
               process.exit(0);
             } catch (error) {
               lastError = error;
