@@ -34,3 +34,12 @@
 ## Deployment status
 
 The schema is live and verified. The API is deployed as Neon Function `nettleapi` (active deployment 4, Node.js 24) in the existing project; no Vercel project is used. Source of truth: `neon-function/index.mjs` and `neon-function/api-handler.cjs`. The frontend account page is `account.html`. The custom domain `api.nettlegroup.space` is registered in Neon but DNS is not yet pointing to Neon's CNAME target, and `TELEGRAM_BOT_TOKEN` still needs to be added in the Neon Function environment. Until those two steps are complete, end-to-end login and payment flows are not verified. Durable rate limiting and additional production hardening remain outstanding. Neon Auth's built-in social sign-in does not provide Telegram login, so do not substitute Google/GitHub login for the requested Telegram flow.
+
+
+## Google sign-in for Nettle Group Verify
+
+- Google login uses a server-side OAuth 2.0 authorization-code flow. The client secret is read only by the Neon Function and must never be placed in frontend code.
+- Apply `database/migrations/2026-12-02-google-oauth.sql` before deploying the updated API. It adds Google identity fields and one-time OAuth state storage without deleting existing Telegram profiles.
+- In Google Cloud Console, create an OAuth 2.0 Web application client. Add the authorized JavaScript origin `https://www.nettlegroup.space` and redirect URI `https://api.nettlegroup.space/api/auth/google/callback`.
+- Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` in the Neon Function `nettleapi` environment. Do not commit the real client secret.
+- The account page supports linking Google and Telegram to one profile. Matching email addresses alone are not used to merge accounts. Google-only accounts can use Telegram-specific integrations after linking Telegram.
