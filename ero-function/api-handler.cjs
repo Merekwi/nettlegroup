@@ -444,7 +444,7 @@ async function publicChat(req, res) {
       if (hadQuotaExhaustion || count > 0) {
         return response(res, 503, { error: { code: "pool_quota_exhausted", message: "Все доступные ключи для этой модели сейчас исчерпали квоту. Пул автоматически попробует их снова после обновления лимитов." } });
       }
-      return response(res, 503, { error: { code: "pool_empty", message: "Пул ключей для этой модели пока пуст. Можно добавить свой ключ на странице добровольцев." } });
+      return response(res, 503, { error: { code: "pool_empty", message: "Пул ключей для этой модели пока пуст. Добавить ключ можно здесь: https://merekwi.github.io/ero/keys.html" } });
     }
     attempted++;
     let upstream;
