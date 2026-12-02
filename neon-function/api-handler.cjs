@@ -141,13 +141,13 @@ function validGoogleAppState(app,state) {
 async function completeGoogleAppLogin(res,oauthState,profile) {
   const app=oauthState.app,appState=oauthState.app_state||"";
   if(!app)return false;
-  if(!profile.telegram_id) {
-    redirectGoogleAppError(res,app,appState,"telegram_link_required");
-    return true;
-  }
-  const telegramId=String(profile.telegram_id),now=Math.floor(Date.now()/1000);
+  const userId=String(profile.id),telegramId=profile.telegram_id==null?null:String(profile.telegram_id);
+  const displayName=profile.display_name||"Пользователь",username=profile.telegram_username||null;
+  const now=Math.floor(Date.now()/1000);
   if(app==="ero") {
-    const token=issue({tg:telegramId,aud:"ero",iat:now,exp:now+30*24*60*60,nonce:crypto.randomBytes(12).toString("hex")});
+    const payload={uid:userId,aud:"ero",name:displayName,iat:now,exp:now+30*24*60*60,nonce:crypto.randomBytes(12).toString("hex")};
+    if(telegramId)payload.tg=telegramId;
+    const token=issue(payload);
     const target=new URL("https://merekwi.github.io/ero/");
     target.hash=new URLSearchParams({ero_token:token,ero_state:appState}).toString();
     redirectToLocation(res,target.toString());
@@ -157,8 +157,8 @@ async function completeGoogleAppLogin(res,oauthState,profile) {
     const code=crypto.randomBytes(32).toString("base64url");
     const codeHash=crypto.createHash("sha256").update(code).digest("hex");
     await pool.query(
-      "INSERT INTO public.euromix_auth_codes(code_hash,telegram_id,expires_at) VALUES($1,$2,now()+interval '90 seconds')",
-      [codeHash,telegramId]
+      "INSERT INTO public.euromix_auth_codes(code_hash,user_id,telegram_id,expires_at) VALUES($1,$2,$3,now()+interval '90 seconds')",
+      [codeHash,userId,telegramId]
     );
     const target="euromix://auth/success?"+new URLSearchParams({code,state:appState}).toString();
     redirectToLocation(res,target);
@@ -171,8 +171,8 @@ async function completeGoogleAppLogin(res,oauthState,profile) {
     }
     const code=crypto.randomBytes(32).toString("hex");
     await presidentialPool.query(
-      "INSERT INTO telegram_login_codes(code_hash,state_hash,telegram_id,telegram_username,first_name,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '3 minutes')",
-      [digest(code),digest(appState),telegramId,profile.telegram_username||null,profile.display_name||"Пользователь"]
+      "INSERT INTO telegram_login_codes(code_hash,state_hash,nettle_user_id,telegram_id,telegram_username,first_name,expires_at) VALUES($1,$2,$3,$4,$5,$6,now()+interval '3 minutes')",
+      [digest(code),digest(appState),userId,telegramId,username,displayName]
     );
     await presidentialPool.query("DELETE FROM telegram_login_codes WHERE expires_at < now()-interval '1 day'");
     const target=new URL("/presedento-sim/",GAME_ORIGIN);
@@ -326,7 +326,7 @@ async function handleMilitaryAction(input, gameUser) {
     await client.query("BEGIN");
     const saved = await client.query(
       "SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",
-      [gameUser.telegram_id]
+      [gameUser.owner_key]
     );
     if (!saved.rowCount) throw Object.assign(new Error("active_game_not_found"), { status: 409 });
     const game = saved.rows[0];
@@ -1348,9 +1348,11 @@ async function main(req,res,forcedPath) {
       if (!/^[A-Za-z0-9_-]{40,128}$/.test(state)) return out(res,400,{error:"invalid_login_state"});
       if (!identity) return out(res,401,{error:"telegram_signature_invalid_or_expired"});
       const code = crypto.randomBytes(32).toString("hex");
+      const globalProfile=await pool.query("SELECT id FROM public.user_profiles WHERE telegram_id=$1",[identity.id]);
+      const nettleUserId=globalProfile.rowCount?String(globalProfile.rows[0].id):null;
       await presidentialPool.query(
-        "INSERT INTO telegram_login_codes(code_hash,state_hash,telegram_id,telegram_username,first_name,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '3 minutes')",
-        [digest(code),digest(state),identity.id,identity.username,identity.name]
+        "INSERT INTO telegram_login_codes(code_hash,state_hash,nettle_user_id,telegram_id,telegram_username,first_name,expires_at) VALUES($1,$2,$3,$4,$5,$6,now()+interval '3 minutes')",
+        [digest(code),digest(state),nettleUserId,identity.id,identity.username,identity.name]
       );
       await presidentialPool.query("DELETE FROM telegram_login_codes WHERE expires_at < now()-interval '1 day'");
       return out(res,200,{ok:true,code,expiresIn:180});
@@ -1365,7 +1367,7 @@ async function main(req,res,forcedPath) {
       try {
         await client.query("BEGIN");
         const redeemed = await client.query(
-          "UPDATE telegram_login_codes SET consumed_at=now() WHERE code_hash=$1 AND state_hash=$2 AND consumed_at IS NULL AND expires_at>now() RETURNING telegram_id::text,telegram_username,first_name",
+          "UPDATE telegram_login_codes SET consumed_at=now() WHERE code_hash=$1 AND state_hash=$2 AND consumed_at IS NULL AND expires_at>now() RETURNING nettle_user_id::text,telegram_id::text,telegram_username,first_name",
           [digest(code),digest(state)]
         );
         if (!redeemed.rowCount) {
@@ -1373,11 +1375,52 @@ async function main(req,res,forcedPath) {
           return out(res,401,{error:"login_code_expired_or_used"});
         }
         const identity = redeemed.rows[0];
-        const userResult = await client.query(
-          "INSERT INTO game_users(telegram_id,telegram_username,first_name,last_login_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(telegram_id) DO UPDATE SET telegram_username=EXCLUDED.telegram_username,first_name=EXCLUDED.first_name,last_login_at=now(),updated_at=now() RETURNING id,telegram_id::text,telegram_username,first_name",
-          [identity.telegram_id,identity.telegram_username,identity.first_name]
-        );
-        const user = userResult.rows[0];
+        const nettleUserId=identity.nettle_user_id||null;
+        const telegramId=identity.telegram_id||null;
+        let user=null;
+        if(nettleUserId) {
+          const byNettle=await client.query("SELECT id,telegram_id::text,telegram_username,first_name FROM game_users WHERE nettle_user_id=$1 FOR UPDATE",[nettleUserId]);
+          const byTelegram=telegramId?await client.query("SELECT id,telegram_id::text,telegram_username,first_name FROM game_users WHERE telegram_id=$1 FOR UPDATE",[telegramId]):{rowCount:0,rows:[]};
+          if(byNettle.rowCount) {
+            user=byNettle.rows[0];
+            if(byTelegram.rowCount&&String(byTelegram.rows[0].id)!==String(user.id)) {
+              const duplicate=byTelegram.rows[0];
+              const ownerKey="ng:"+nettleUserId;
+              await client.query("UPDATE game_saves SET owner_user_id=$1 WHERE owner_user_id=$2",[ownerKey,telegramId]);
+              await client.query("UPDATE game_sessions SET user_id=$1 WHERE user_id=$2",[user.id,duplicate.id]);
+              await client.query("UPDATE audit_log SET user_id=$1 WHERE user_id=$2",[user.id,duplicate.id]);
+              await client.query("UPDATE telegram_login_codes SET user_id=$1 WHERE user_id=$2",[user.id,duplicate.id]);
+              await client.query("DELETE FROM game_users WHERE id=$1",[duplicate.id]);
+            }
+            const updated=await client.query(
+              "UPDATE game_users SET telegram_id=COALESCE(telegram_id,$2),telegram_username=COALESCE($3,telegram_username),first_name=$4,last_login_at=now(),updated_at=now() WHERE id=$1 RETURNING id,telegram_id::text,telegram_username,first_name",
+              [user.id,telegramId,identity.telegram_username,identity.first_name||"Пользователь"]
+            );
+            user=updated.rows[0];
+          } else if(byTelegram.rowCount) {
+            const updated=await client.query(
+              "UPDATE game_users SET nettle_user_id=$1,telegram_username=COALESCE($3,telegram_username),first_name=$4,last_login_at=now(),updated_at=now() WHERE id=$2 RETURNING id,telegram_id::text,telegram_username,first_name",
+              [nettleUserId,byTelegram.rows[0].id,identity.telegram_username,identity.first_name||"Пользователь"]
+            );
+            user=updated.rows[0];
+            await client.query("UPDATE game_saves SET owner_user_id=$1 WHERE owner_user_id=$2",["ng:"+nettleUserId,telegramId]);
+          } else {
+            const inserted=await client.query(
+              "INSERT INTO game_users(nettle_user_id,telegram_id,telegram_username,first_name,last_login_at,updated_at) VALUES($1,$2,$3,$4,now(),now()) RETURNING id,telegram_id::text,telegram_username,first_name",
+              [nettleUserId,telegramId,identity.telegram_username,identity.first_name||"Пользователь"]
+            );
+            user=inserted.rows[0];
+          }
+        } else if(telegramId) {
+          const inserted=await client.query(
+            "INSERT INTO game_users(telegram_id,telegram_username,first_name,last_login_at,updated_at) VALUES($1,$2,$3,now(),now()) ON CONFLICT(telegram_id) DO UPDATE SET telegram_username=EXCLUDED.telegram_username,first_name=EXCLUDED.first_name,last_login_at=now(),updated_at=now() RETURNING id,telegram_id::text,telegram_username,first_name",
+            [telegramId,identity.telegram_username,identity.first_name||"Пользователь"]
+          );
+          user=inserted.rows[0];
+        } else {
+          await client.query("ROLLBACK");
+          return out(res,401,{error:"login_identity_missing"});
+        }
         await client.query(
           "INSERT INTO game_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '7 days')",
           [user.id,digest(token)]
@@ -1395,7 +1438,7 @@ async function main(req,res,forcedPath) {
     const bearerMatch = /^Bearer ([a-f0-9]{64})$/i.exec(String(req.headers.authorization || ""));
     const bearer = bearerMatch ? bearerMatch[1] : null;
     const gameUser = bearer ? (await presidentialPool.query(
-      "SELECT u.id,u.telegram_id::text,u.telegram_username,u.first_name FROM game_sessions s JOIN game_users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()",
+      "SELECT u.id,u.telegram_id::text,u.telegram_username,u.first_name,CASE WHEN u.nettle_user_id IS NOT NULL THEN 'ng:'||u.nettle_user_id::text ELSE u.telegram_id::text END AS owner_key FROM game_sessions s JOIN game_users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()",
       [digest(bearer)]
     )).rows[0] : null;
 
@@ -1426,7 +1469,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try{
         await client.query("BEGIN");
-        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if(!saved.rowCount){await client.query("ROLLBACK");return out(res,409,{error:"active_game_not_found"});}
         const game=saved.rows[0],state={...(game.state||{})},election={...(state.election||{})};
         if(state.phase!=="election_campaign"&&state.phase!=="election"){await client.query("ROLLBACK");return out(res,409,{error:"no_active_election"});}
@@ -1468,7 +1511,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try {
         await client.query("BEGIN");
-        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if (!saved.rowCount) { await client.query("ROLLBACK"); return out(res,409,{error:"active_game_not_found"}); }
         const game=saved.rows[0], state={...(game.state||{})}, election={...(state.election||{})};
         if (!["election_campaign","election"].includes(state.phase)) { await client.query("ROLLBACK"); return out(res,409,{error:"no_active_election"}); }
@@ -1504,7 +1547,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try {
         await client.query("BEGIN");
-        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if (!saved.rowCount) { await client.query("ROLLBACK"); return out(res,409,{error:"active_game_not_found"}); }
         const game=saved.rows[0], state={...(game.state||{})}, election={...(state.election||{})};
         if (!["election_campaign","election"].includes(state.phase) || Number(election.commissionControl||0)<70) {
@@ -1542,7 +1585,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try {
         await client.query("BEGIN");
-        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if (!saved.rowCount) { await client.query("ROLLBACK"); return out(res,409,{error:"active_game_not_found"}); }
         const game=saved.rows[0], state={...(game.state||{})}, election={...(state.election||{})};
         if (!["election_campaign","election"].includes(state.phase)) { await client.query("ROLLBACK"); return out(res,409,{error:"no_active_election"}); }
@@ -1596,7 +1639,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try{
         await client.query("BEGIN");
-        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if(!saved.rowCount){await client.query("ROLLBACK");return out(res,409,{error:"active_game_not_found"});}
         const game=saved.rows[0],state=ensureInstitutionalState({...game.state});
         if(state.phase&&state.phase!=="government"){await client.query("ROLLBACK");return out(res,409,{error:"government_phase_required"});}
@@ -1630,7 +1673,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try{
         await client.query("BEGIN");
-        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if(!saved.rowCount){await client.query("ROLLBACK");return out(res,409,{error:"active_game_not_found"});}
         const game=saved.rows[0],state=ensureInstitutionalState({...game.state});
         if(state.phase&&state.phase!=="government"){await client.query("ROLLBACK");return out(res,409,{error:"government_phase_required"});}
@@ -1661,7 +1704,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try{
         await client.query("BEGIN");
-        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if(!saved.rowCount){await client.query("ROLLBACK");return out(res,409,{error:"active_game_not_found"});}
         const game=saved.rows[0],state=ensureInstitutionalState({...game.state});
         if(state.phase&&state.phase!=="government"){await client.query("ROLLBACK");return out(res,409,{error:"government_phase_required"});}
@@ -1703,7 +1746,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try{
         await client.query("BEGIN");
-        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if(!saved.rowCount){await client.query("ROLLBACK");return out(res,409,{error:"active_game_not_found"});}
         const game=saved.rows[0],state=ensureInstitutionalState({...game.state});
         if(state.phase&&state.phase!=="government"){await client.query("ROLLBACK");return out(res,409,{error:"government_phase_required"});}
@@ -1731,7 +1774,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try{
         await client.query("BEGIN");
-        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if(!saved.rowCount){await client.query("ROLLBACK");return out(res,409,{error:"active_game_not_found"});}
         const game=saved.rows[0],state=ensureInstitutionalState({...game.state});
         if(state.phase&&state.phase!=="government"){await client.query("ROLLBACK");return out(res,409,{error:"government_phase_required"});}
@@ -1768,7 +1811,7 @@ async function main(req,res,forcedPath) {
       if (!gameUser) return out(res,401,{error:"authentication_required"});
       const result = await presidentialPool.query(
         "SELECT s.id,s.owner_user_id,s.country_id,s.save_name,s.president_name,s.president_age,s.president_bio,s.game_date,s.game_datetime,s.time_speed,s.last_simulated_at,s.last_month_processed,s.calendar_paused,s.turn_number,s.state,s.status,c.iso2,c.name_en,c.name_local,c.flag_emoji,c.government_type,c.region FROM game_saves s LEFT JOIN countries c ON c.id=s.country_id WHERE s.owner_user_id=$1 AND s.status='active' ORDER BY s.updated_at DESC LIMIT 1",
-        [gameUser.telegram_id]
+        [gameUser.owner_key]
       );
       let game=result.rows[0] || null;
       if (!game) return out(res,200,{game:null,ministers:[],relations:[],units:[],events:[],decrees:[],technologies:[],wars:[],patrols:[]});
@@ -1893,7 +1936,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try {
         await client.query("BEGIN");
-        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if (!saved.rowCount) { await client.query("ROLLBACK"); return out(res,409,{error:"active_game_not_found"}); }
          const game=saved.rows[0],state={...(game.state||{})};
         if (state.phase && state.phase!=="government") { await client.query("ROLLBACK"); return out(res,409,{error:"election_campaign_in_progress"}); }
@@ -1947,7 +1990,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try{
         await client.query("BEGIN");
-        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if(!saved.rowCount){await client.query("ROLLBACK");return out(res,409,{error:"active_game_not_found"});}
         const result=await advanceCalendarSave(client,saved.rows[0],gameUser,new Date(),speed);
         await client.query("COMMIT");
@@ -1964,7 +2007,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try {
         await client.query("BEGIN");
-        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if (!saved.rowCount) { await client.query("ROLLBACK"); return out(res,409,{error:"active_game_not_found"}); }
         const game=saved.rows[0], state={...(game.state||{})};
         if (state.phase && state.phase!=="government") { await client.query("ROLLBACK"); return out(res,409,{error:"election_campaign_in_progress"}); }
@@ -2023,7 +2066,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try {
         await client.query("BEGIN");
-        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT * FROM game_saves WHERE owner_user_id=$1 AND status='active' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if(!saved.rowCount){await client.query("ROLLBACK");return out(res,409,{error:"active_game_not_found"});}
          const game=saved.rows[0],state={...(game.state||{})};
         if(state.phase&&state.phase!=="government"){await client.query("ROLLBACK");return out(res,409,{error:"election_campaign_in_progress"});}
@@ -2113,7 +2156,7 @@ async function main(req,res,forcedPath) {
       if (!gameUser) return out(res,401,{error:"authentication_required"});
       const input=await readBody(req), order=txt(input.order,5000);
       if (order.length<10) return out(res,400,{error:"initiative_too_short"});
-      const found=await presidentialPool.query("SELECT s.*,c.name_local,c.name_en FROM game_saves s LEFT JOIN countries c ON c.id=s.country_id WHERE s.owner_user_id=$1 AND s.status='active' ORDER BY s.updated_at DESC LIMIT 1",[gameUser.telegram_id]);
+      const found=await presidentialPool.query("SELECT s.*,c.name_local,c.name_en FROM game_saves s LEFT JOIN countries c ON c.id=s.country_id WHERE s.owner_user_id=$1 AND s.status='active' ORDER BY s.updated_at DESC LIMIT 1",[gameUser.owner_key]);
       if (!found.rowCount) return out(res,409,{error:"start_a_game_first"});
       const game=found.rows[0];
       if ((game.state||{}).phase && (game.state||{}).phase!=="government") return out(res,409,{error:"election_campaign_in_progress"});
@@ -2133,7 +2176,7 @@ async function main(req,res,forcedPath) {
       const client=await presidentialPool.connect();
       try{
         await client.query("BEGIN");
-        const saved=await client.query("SELECT s.* FROM game_saves s WHERE s.owner_user_id=$1 AND s.status='active' ORDER BY s.updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.telegram_id]);
+        const saved=await client.query("SELECT s.* FROM game_saves s WHERE s.owner_user_id=$1 AND s.status='active' ORDER BY s.updated_at DESC LIMIT 1 FOR UPDATE",[gameUser.owner_key]);
         if(!saved.rowCount){await client.query("ROLLBACK");return out(res,409,{error:"active_game_not_found"});}
         const game=saved.rows[0],state={...(game.state||{})};
         if(state.phase&&state.phase!=="government"){await client.query("ROLLBACK");return out(res,409,{error:"election_campaign_in_progress"});}
@@ -2303,7 +2346,7 @@ async function main(req,res,forcedPath) {
       const client = await presidentialPool.connect();
       try {
         await client.query("BEGIN");
-        await client.query("UPDATE game_saves SET status='finished',updated_at=now() WHERE owner_user_id=$1 AND status='active'",[gameUser.telegram_id]);
+        await client.query("UPDATE game_saves SET status='finished',updated_at=now() WHERE owner_user_id=$1 AND status='active'",[gameUser.owner_key]);
         const saveResult = await client.query(
           "INSERT INTO game_saves(owner_user_id,save_name,country_id,president_name,president_age,president_bio,game_date,game_datetime,time_speed,last_simulated_at,last_month_processed,turn_number,state,status) VALUES($1,$2,$3,$4,$5,$6,$7::date,$7::date + time '08:00',1,now(),date_trunc('month',$7::date)::date,1,$8::jsonb,'active') RETURNING id,save_name,president_name,president_age,president_bio,game_date,game_datetime,time_speed,last_simulated_at,last_month_processed,calendar_paused,turn_number,state,status",
           [gameUser.telegram_id,campaignTitle,country.id,president,age,bio,yearDate,JSON.stringify(state)]
@@ -2490,12 +2533,11 @@ async function main(req,res,forcedPath) {
     if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
     const u=await userFor(req);
     if (!u) return out(res,401,{error:"authentication_required"});
-    if (!u.telegram_id) return out(res,409,{error:"telegram_account_required"});
     const code=crypto.randomBytes(32).toString("base64url");
     const codeHash=crypto.createHash("sha256").update(code).digest("hex");
     await pool.query(
-      "INSERT INTO public.euromix_auth_codes(code_hash,telegram_id,expires_at) VALUES($1,$2,now()+interval '90 seconds')",
-      [codeHash,u.telegram_id]
+      "INSERT INTO public.euromix_auth_codes(code_hash,user_id,telegram_id,expires_at) VALUES($1,$2,$3,now()+interval '90 seconds')",
+      [codeHash,u.id,u.telegram_id]
     );
     return out(res,200,{code,expiresIn:90});
   }
@@ -2504,12 +2546,14 @@ async function main(req,res,forcedPath) {
     if (!/^[A-Za-z0-9_-]{40,64}$/.test(code)) return out(res,400,{error:"invalid_or_expired_code"});
     const codeHash=crypto.createHash("sha256").update(code).digest("hex");
     const redeemed=await pool.query(
-      "WITH used AS (UPDATE public.euromix_auth_codes SET consumed_at=now() WHERE code_hash=$1 AND consumed_at IS NULL AND expires_at>now() RETURNING telegram_id) SELECT u.id,u.telegram_id::text,u.telegram_username,u.display_name,u.is_admin FROM used x JOIN public.user_profiles u ON u.telegram_id=x.telegram_id",
+      "WITH used AS (UPDATE public.euromix_auth_codes SET consumed_at=now() WHERE code_hash=$1 AND consumed_at IS NULL AND expires_at>now() RETURNING user_id,telegram_id) SELECT u.id,u.telegram_id::text,u.telegram_username,u.display_name,u.is_admin FROM used x JOIN public.user_profiles u ON u.id=COALESCE(x.user_id,(SELECT id FROM public.user_profiles WHERE telegram_id=x.telegram_id))",
       [codeHash]
     );
     if (!redeemed.rowCount) return out(res,401,{error:"invalid_or_expired_code"});
     const u=redeemed.rows[0];
-    const accessToken=issue({tg:u.telegram_id,aud:"euromix",exp:Math.floor(Date.now()/1000)+30*24*60*60});
+    const accessPayload={uid:String(u.id),aud:"euromix",exp:Math.floor(Date.now()/1000)+30*24*60*60};
+    if(u.telegram_id!=null)accessPayload.tg=String(u.telegram_id);
+    const accessToken=issue(accessPayload);
     return out(res,200,{accessToken,tokenType:"Bearer",expiresIn:30*24*60*60,user:{id:u.id,telegramId:u.telegram_id,username:u.telegram_username,displayName:u.display_name,isAdmin:u.is_admin}});
   }
 
