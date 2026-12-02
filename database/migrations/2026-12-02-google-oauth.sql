@@ -1,5 +1,5 @@
 -- Google OAuth for Nettle Group Verify.
--- Additive migration: preserve every existing Telegram profile and admin flag.
+-- Additive migration. Preserve existing Telegram profiles and admin flags.
 ALTER TABLE public.user_profiles ALTER COLUMN telegram_id DROP NOT NULL;
 ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS google_sub TEXT;
 ALTER TABLE public.user_profiles ADD COLUMN IF NOT EXISTS email TEXT;
@@ -16,3 +16,13 @@ CREATE TABLE IF NOT EXISTS public.oauth_login_states (
   CHECK ((mode = 'login' AND user_id IS NULL) OR (mode = 'link' AND user_id IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS oauth_login_states_expiry_idx ON public.oauth_login_states (expires_at) WHERE consumed_at IS NULL;
+-- One encrypted Google OAuth client configuration. The key is derived from server-only SESSION_SECRET.
+CREATE TABLE IF NOT EXISTS public.google_oauth_settings (
+  id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  client_id TEXT NOT NULL,
+  secret_ciphertext TEXT NOT NULL,
+  secret_iv TEXT NOT NULL,
+  secret_tag TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_by BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL
+);
