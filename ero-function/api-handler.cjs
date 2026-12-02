@@ -295,7 +295,7 @@ async function acquirePoolKey(modelId) {
       "WHERE k.provider='kyrune' AND k.status='active' AND $1 = ANY(k.model_ids) " +
       "AND NOT EXISTS (SELECT 1 FROM public.ero_api_key_model_state s WHERE s.key_id=k.id AND s.model_id=$1 AND s.exhausted_until > now()) " +
       "ORDER BY k.last_used_at ASC NULLS FIRST, k.created_at ASC LIMIT 1 " +
-      "FOR UPDATE OF k SKIP LOCKED",
+      "FOR UPDATE OF k",
       [modelId]
     );
     if (!selected.rowCount) {
@@ -431,9 +431,8 @@ async function publicChat(req, res) {
     return response(res, 400, { error: { message: "Неизвестный режим общего доступа." } });
   }
 
-  let attempted = 0;
   let hadQuotaExhaustion = false;
-  while (attempted < 100) {
+  while (true) {
     const selected = await acquirePoolKey(modelId);
     if (!selected) {
       const active = await pool.query(
@@ -446,7 +445,6 @@ async function publicChat(req, res) {
       }
       return response(res, 503, { error: { code: "pool_empty", message: "Пул ключей для этой модели пока пуст. Добавить ключ можно здесь: https://merekwi.github.io/ero/keys.html" } });
     }
-    attempted++;
     let upstream;
     let data;
     try {
@@ -475,7 +473,6 @@ async function publicChat(req, res) {
     if (upstream.status === 401) await markPoolKeyInvalid(selected.id, detail);
     return response(res, upstream.status, { error: { code: data?.error?.code || data?.code || "provider_error", message: String(detail).slice(0, 1200) } });
   }
-  return response(res, 503, { error: { code: "pool_attempt_limit", message: "Достигнут предел проверки ключей в одном запросе. Повтори попытку позже." } });
 }
 
 async function main(req, res, forcedPath) {
