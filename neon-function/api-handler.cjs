@@ -2283,6 +2283,40 @@ async function main(req,res,forcedPath) {
 
     return out(res,404,{error:"not_found"});
   }
+  if (path === "/api/auth/google/setup/check" && req.method === "POST") {
+    if(!sameOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),token=txt(d.token,128);
+    if(!/^[a-f0-9]{64}$/i.test(token))return out(res,200,{valid:false});
+    const r=await pool.query("SELECT 1 FROM public.google_oauth_setup_tokens WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now() LIMIT 1",[crypto.createHash("md5").update(token).digest("hex")]);
+    return out(res,200,{valid:!!r.rowCount});
+  }
+  if (path === "/api/auth/google/setup" && req.method === "POST") {
+    if(!sameOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),token=txt(d.token,128),clientId=txt(d.clientId,256),clientSecret=txt(d.clientSecret,512);
+    if(!/^[a-f0-9]{64}$/i.test(token))return out(res,401,{error:"setup_link_invalid_or_expired"});
+    if(!/^\\S{20,256}\\.apps\\.googleusercontent\\.com$/.test(clientId)||clientSecret.length<8||clientSecret.length>512)
+      return out(res,400,{error:"invalid_google_oauth_config"});
+    const encrypted=encryptGoogleSecret(clientSecret),tokenHash=crypto.createHash("md5").update(token).digest("hex");
+    const client=await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const used=await client.query("UPDATE public.google_oauth_setup_tokens SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now() RETURNING token_hash",[tokenHash]);
+      if(!used.rowCount) {
+        await client.query("ROLLBACK");
+        return out(res,401,{error:"setup_link_invalid_or_expired"});
+      }
+      await client.query(
+        "INSERT INTO public.google_oauth_settings(id,client_id,secret_ciphertext,secret_iv,secret_tag,updated_by,updated_at) VALUES(1,$1,$2,$3,$4,NULL,now()) "+
+        "ON CONFLICT(id) DO UPDATE SET client_id=EXCLUDED.client_id,secret_ciphertext=EXCLUDED.secret_ciphertext,secret_iv=EXCLUDED.secret_iv,secret_tag=EXCLUDED.secret_tag,updated_by=NULL,updated_at=now()",
+        [clientId,encrypted.ciphertext,encrypted.iv,encrypted.tag]
+      );
+      await client.query("COMMIT");
+      return out(res,200,{ok:true,configured:true,clientId});
+    } catch(error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
   if (path === "/api/admin/google-oauth" && req.method === "GET") {
     if(!sameOrigin(req))return out(res,403,{error:"origin_check_failed"});
     const u=await userFor(req);
