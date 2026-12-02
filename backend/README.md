@@ -5,7 +5,7 @@
 - Frontend: existing static site in this repository; keep the existing design and content.
 - Database: Neon PostgreSQL project `nettlegroup`, database `nettle_main`.
 - Baseline SQL: `database/schema.sql`.
-- The database currently contains seven tables: `user_profiles`, `service_catalog`, `payment_methods`, `payment_tickets`, `service_grants`, `site_settings`, and `audit_logs`.
+- The database currently contains eight tables: `user_profiles`, `oauth_login_states`, `service_catalog`, `payment_methods`, `payment_tickets`, `service_grants`, `site_settings`, and `audit_logs`.
 
 ## Security rules
 
