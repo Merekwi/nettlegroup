@@ -88,14 +88,14 @@
   script.setAttribute("data-userpic", "false");
   script.setAttribute("data-onauth", "onTelegramAuth(user)");
   widget.appendChild(script);
-  setStatus("Нажми кнопку Telegram ниже, чтобы войти.");
+  if (!googleError) setStatus("Нажми кнопку Telegram ниже, чтобы войти.");
   // Telegram's legacy Login Widget stays empty when the site domain has not
   // been linked to this bot in @BotFather with /setdomain.
   script.onerror = function() {
     setStatus("Не удалось загрузить кнопку Telegram. Проверь подключение к telegram.org и настройки домена бота.", "error");
   };
   setTimeout(function() {
-    if (!busy && !widget.querySelector("iframe")) {
+    if (!busy && !widget.querySelector("iframe") && !googleError) {
       setStatus("Кнопка Telegram не появилась. В @BotFather выполни /setdomain для @Verify_NettleBOT и укажи домен www.nettlegroup.space (без https:// и без пути), затем обнови страницу.", "error");
     }
   }, 4500);
