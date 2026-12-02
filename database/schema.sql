@@ -33,6 +33,16 @@ CREATE TABLE IF NOT EXISTS public.oauth_login_states (
 CREATE INDEX IF NOT EXISTS oauth_login_states_expiry_idx
   ON public.oauth_login_states (expires_at) WHERE consumed_at IS NULL;
 
+CREATE TABLE IF NOT EXISTS public.google_oauth_settings (
+  id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  client_id TEXT NOT NULL,
+  secret_ciphertext TEXT NOT NULL,
+  secret_iv TEXT NOT NULL,
+  secret_tag TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_by BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL
+);
+
 CREATE TABLE IF NOT EXISTS public.service_catalog (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   slug TEXT NOT NULL UNIQUE,
