@@ -158,21 +158,21 @@ jobs:
                 throw new Error("Custom domain GET response has an incorrect Access-Control-Allow-Origin");
               }
 
-              const setupPage = await fetch(customBase + "/api/auth/google/setup-page", { headers: { Accept: "text/html" } });
-const setupHtml = await setupPage.text();
-if (!setupPage.ok || !setupPage.headers.get("content-type")?.includes("text/html") || !setupHtml.includes("Подключение входа через Google")) {
-  throw new Error("Custom domain Google OAuth setup page did not return the expected HTML");
-}
-const setupCheck = await fetch(customBase + "/api/auth/google/setup/check", {
-  method: "POST",
-  headers: { Origin: customBase, "Content-Type": "application/json" },
-  body: JSON.stringify({ token: "0".repeat(64) }),
-});
-const setupCheckData = await setupCheck.json();
-if (!setupCheck.ok || setupCheckData.valid !== false) {
-  throw new Error("Google OAuth setup check endpoint returned an unexpected response");
-}
-console.log("API smoke test passed: native and custom domain CORS/session endpoints");
+                            const setupPage = await fetch(customBase + "/api/auth/google/setup-page", { headers: { Accept: "text/html" } });
+              const setupHtml = await setupPage.text();
+              if (!setupPage.ok || !setupPage.headers.get("content-type")?.includes("text/html") || !setupHtml.includes("Подключение входа через Google")) {
+                throw new Error("Custom domain Google OAuth setup page did not return the expected HTML");
+              }
+              const setupCheck = await fetch(customBase + "/api/auth/google/setup/check", {
+                method: "POST",
+                headers: { Origin: customBase, "Content-Type": "application/json" },
+                body: JSON.stringify({ token: "0".repeat(64) }),
+              });
+              const setupCheckData = await setupCheck.json();
+              if (!setupCheck.ok || setupCheckData.valid !== false) {
+                throw new Error("Google OAuth setup check endpoint returned an unexpected response");
+              }
+              console.log("API smoke test passed: native and custom domain CORS/session endpoints");
               process.exit(0);
             } catch (error) {
               lastError = error;
