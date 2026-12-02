@@ -294,8 +294,8 @@ async function acquirePoolKey(modelId) {
       "SELECT k.id, k.encrypted_key FROM public.ero_api_keys k " +
       "WHERE k.provider='kyrune' AND k.status='active' AND $1 = ANY(k.model_ids) " +
       "AND NOT EXISTS (SELECT 1 FROM public.ero_api_key_model_state s WHERE s.key_id=k.id AND s.model_id=$1 AND s.exhausted_until > now()) " +
-      "ORDER BY k.last_used_at ASC NULLS FIRST, k.created_at ASC " +
-      "FOR UPDATE OF k SKIP LOCKED LIMIT 1",
+      "ORDER BY k.last_used_at ASC NULLS FIRST, k.created_at ASC LIMIT 1 " +
+      "FOR UPDATE OF k SKIP LOCKED",
       [modelId]
     );
     if (!selected.rowCount) {
