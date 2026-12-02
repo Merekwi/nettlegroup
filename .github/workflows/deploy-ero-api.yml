@@ -112,6 +112,17 @@ jobs:
                 if (preflight.status !== 204) throw new Error("CORS preflight failed for " + origin + ": " + preflight.status);
                 if (preflight.headers.get("access-control-allow-origin") !== origin) throw new Error("Incorrect CORS origin for " + origin);
               }
+              const publicPreflight = await fetch(base + "/api/ero/public-chat", {
+                method: "OPTIONS",
+                headers: {
+                  Origin: "https://merekwi.github.io",
+                  "Access-Control-Request-Method": "POST",
+                  "Access-Control-Request-Headers": "content-type"
+                }
+              });
+              if (publicPreflight.status !== 204 || publicPreflight.headers.get("access-control-allow-origin") !== "https://merekwi.github.io") {
+                throw new Error("Public ERO API CORS preflight failed.");
+              }
               console.log("ERO API health and CORS smoke tests passed.");
               process.exit(0);
             } catch (error) {
