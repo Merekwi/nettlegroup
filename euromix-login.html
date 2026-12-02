@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#11101c">
 <title>Euromix · NettleGroup Verify</title>
 <style>
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(circle at 50% 15%,#35245b 0,#171426 42%,#0b0b12 100%);color:#fff;font:16px system-ui,-apple-system,Segoe UI,sans-serif}.card{width:min(100%,440px);padding:34px 26px;border:1px solid #ffffff20;border-radius:26px;background:#171523ef;box-shadow:0 24px 80px #0008;text-align:center}.logo{font-weight:900;letter-spacing:.22em;font-size:23px}.logo span{color:#bd9cff}.sub{color:#aaa5bc;line-height:1.6;font-size:14px;margin:12px 0 28px}.slot{min-height:52px;display:flex;justify-content:center;align-items:center}.status{margin-top:22px;min-height:42px;color:#b9b3ca;font-size:13px;line-height:1.5}.status.error{color:#ff9eaa}.status.ok{color:#a7e6bd}.spinner{width:18px;height:18px;border:2px solid #ffffff30;border-top-color:#bd9cff;border-radius:50%;display:inline-block;animation:spin .8s linear infinite;vertical-align:middle;margin-right:8px}@keyframes spin{to{transform:rotate(360deg)}}.foot{margin-top:30px;color:#716b82;font-size:10px;letter-spacing:.12em}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(circle at 50% 15%,#35245b 0,#171426 42%,#0b0b12 100%);color:#fff;font:16px system-ui,-apple-system,Segoe UI,sans-serif}.card{width:min(100%,440px);padding:34px 26px;border:1px solid #ffffff20;border-radius:26px;background:#171523ef;box-shadow:0 24px 80px #0008;text-align:center}.logo{font-weight:900;letter-spacing:.22em;font-size:23px}.logo span{color:#bd9cff}.sub{color:#aaa5bc;line-height:1.6;font-size:14px;margin:12px 0 28px}.slot{min-height:52px;display:flex;justify-content:center;align-items:center}.status{margin-top:22px;min-height:42px;color:#b9b3ca;font-size:13px;line-height:1.5}.status.error{color:#ff9eaa}.status.ok{color:#a7e6bd}.google-btn{width:100%;max-width:230px;margin-top:14px;border:0;border-radius:12px;padding:12px 16px;background:#fff;color:#252235;font:700 13px system-ui,sans-serif;cursor:pointer}.google-btn:hover{background:#eee9f8}.google-note{margin-top:8px;color:#77718a;font-size:10px}.spinner{width:18px;height:18px;border:2px solid #ffffff30;border-top-color:#bd9cff;border-radius:50%;display:inline-block;animation:spin .8s linear infinite;vertical-align:middle;margin-right:8px}@keyframes spin{to{transform:rotate(360deg)}}.foot{margin-top:30px;color:#716b82;font-size:10px;letter-spacing:.12em}
 </style>
 </head>
 <body>
@@ -14,14 +14,28 @@
   <div class="logo">EURO<span>MIX</span></div>
   <p class="sub">Вход через единую систему <b>NettleGroup Verify</b>.<br>Подтвердите аккаунт Telegram, чтобы вернуться в приложение.</p>
   <div id="widget" class="slot"></div>
+  <button id="googleLogin" class="google-btn" type="button">G&nbsp; Продолжить с Google</button>
+  <div class="google-note">Google должен быть привязан к Telegram в личном кабинете Nettle Verify</div>
   <div id="status" class="status">Ожидаем подтверждение через Telegram.</div>
   <div class="foot">SECURE SIGN-IN · NETTLE GROUP</div>
 </main>
 <script>
 const API="https://api.nettlegroup.space";
+const VERIFY_API=API;
+const googleState=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
 const statusEl=document.getElementById("status");
 let busy=false;
 function status(message,kind=""){statusEl.className="status "+kind;statusEl.textContent=message;}
+document.getElementById("googleLogin").addEventListener("click",()=>{
+  const params=new URLSearchParams({app:"euromix",state:googleState});
+  window.location.href=VERIFY_API+"/api/auth/google/start?"+params.toString();
+});
+const googleError=new URLSearchParams(location.search).get("google_error");
+if(googleError==="telegram_link_required"){
+  status("Этот Google-аккаунт ещё не привязан к Telegram. Открой личный кабинет Nettle Verify, войди через Google и привяжи Telegram в разделе «Способы входа», затем повтори вход.","error");
+}else if(googleError){
+  status("Не удалось войти через Google ("+googleError+"). Повтори попытку или войди через Telegram.","error");
+}
 window.onTelegramAuth=async function(user){
   if(busy)return;
   busy=true;
