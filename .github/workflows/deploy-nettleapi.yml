@@ -55,6 +55,7 @@ jobs:
       - name: Install project dependencies
         run: npm install --no-audit --no-fund
 
+      # Google-only sign-in and stable Nettle user IDs are supported by the deployed app bridges.
       - name: Validate backend syntax
         run: node --check neon-function/api-handler.cjs && node --check neon-function/minister-balance.cjs && node --check neon-function/war-engine.cjs
 
