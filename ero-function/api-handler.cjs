@@ -218,31 +218,204 @@ function messageTextForTitle(content) {
 }
 
 
+
+const KEY_PROVIDER_CONFIG = {
+  kyrune: {
+    title: "Kyrune",
+    models: {
+      "kyrune-mini-1.0-free": {
+        endpoint: "https://kyrune.com/api/v1/chat/completions",
+        kind: "chat"
+      },
+      "glm-5.3-flash-uncensored": {
+        endpoint: "https://kyrune.red/api/v1/chat/completions",
+        kind: "vision"
+      }
+    }
+  }
+};
+
+function keyPoolEncryptionKey() {
+  const secret = process.env.ERO_SESSION_SECRET;
+  if (!secret || secret.length < 32) throw new Error("ERO_SESSION_SECRET is not configured");
+  return crypto.createHmac("sha256", secret).update("ero:api-key-pool:v1").digest();
+}
+function encryptPoolKey(value) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", keyPoolEncryptionKey(), iv);
+  const ciphertext = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+  return ["v1", iv.toString("base64url"), cipher.getAuthTag().toString("base64url"), ciphertext.toString("base64url")].join(".");
+}
+function decryptPoolKey(value) {
+  const parts = String(value || "").split(".");
+  if (parts.length !== 4 || parts[0] !== "v1") throw new Error("Unsupported encrypted API key format");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", keyPoolEncryptionKey(), Buffer.from(parts[1], "base64url"));
+  decipher.setAuthTag(Buffer.from(parts[2], "base64url"));
+  return Buffer.concat([decipher.update(Buffer.from(parts[3], "base64url")), decipher.final()]).toString("utf8");
+}
+function poolFingerprint(value) {
+  return crypto.createHmac("sha256", keyPoolEncryptionKey()).update("fingerprint:" + value).digest("hex").slice(0, 20);
+}
+function donorTokenHash(value) {
+  return crypto.createHash("sha256").update(value).digest("hex");
+}
+function quotaExhausted(status, data) {
+  const error = data && data.error;
+  const code = String((error && (error.code || error.type)) || data?.code || "").toLowerCase();
+  if (/insufficient[_ -]?quota|quota[_ -]?exceeded|resource[_ -]?exhausted|billing[_ -]?hard[_ -]?limit|credits?[_ -]?exhausted|tokens?[_ -]?exhausted/.test(code)) return true;
+  const message = [
+    typeof error === "string" ? error : error?.message,
+    data?.message,
+    data?.detail
+  ].filter(Boolean).join(" ").toLowerCase();
+  const explicitQuotaText =
+    /(?:insufficient|not enough|out of|exhausted|depleted|no remaining).{0,60}(?:credits?|tokens?|balance|quota)|(?:credits?|tokens?|balance|quota).{0,60}(?:insufficient|not enough|exhausted|depleted|exceeded|reached)|daily.{0,30}(?:quota|limit)|quota.{0,30}(?:exceeded|exhausted|limit)|недостаточно.{0,35}(?:токен|кредит|баланс|квот)|(?:токен|кредит|баланс|квот).{0,35}(?:законч|исчерпан|недостаточ|превышен)/i.test(message);
+  return [402, 403, 429].includes(status) && explicitQuotaText;
+}
+function nextUtcReset() {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 5, 0));
+}
+function quotaRetryAt(upstream) {
+  const value = upstream.headers.get("retry-after");
+  if (value) {
+    const seconds = Number(value);
+    if (Number.isFinite(seconds) && seconds > 0) return new Date(Date.now() + Math.min(seconds, 86400) * 1000);
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime()) && parsed.getTime() > Date.now()) return parsed;
+  }
+  return nextUtcReset();
+}
+async function acquirePoolKey(modelId) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const selected = await client.query(
+      "SELECT k.id, k.encrypted_key FROM public.ero_api_keys k " +
+      "WHERE k.provider='kyrune' AND k.status='active' AND $1 = ANY(k.model_ids) " +
+      "AND NOT EXISTS (SELECT 1 FROM public.ero_api_key_model_state s WHERE s.key_id=k.id AND s.model_id=$1 AND s.exhausted_until > now()) " +
+      "ORDER BY k.last_used_at ASC NULLS FIRST, k.created_at ASC " +
+      "FOR UPDATE OF k SKIP LOCKED LIMIT 1",
+      [modelId]
+    );
+    if (!selected.rowCount) {
+      await client.query("COMMIT");
+      return null;
+    }
+    await client.query(
+      "UPDATE public.ero_api_keys SET last_used_at=now(), use_count=use_count+1, updated_at=now() WHERE id=$1",
+      [selected.rows[0].id]
+    );
+    await client.query("COMMIT");
+    return { id: selected.rows[0].id, apiKey: decryptPoolKey(selected.rows[0].encrypted_key) };
+  } catch (error) {
+    try { await client.query("ROLLBACK"); } catch (_) {}
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+async function markPoolKeyExhausted(keyId, modelId, until, message) {
+  await pool.query(
+    "INSERT INTO public.ero_api_key_model_state(key_id,model_id,exhausted_until,last_error,updated_at) " +
+    "VALUES($1,$2,$3,$4,now()) ON CONFLICT(key_id,model_id) DO UPDATE " +
+    "SET exhausted_until=GREATEST(public.ero_api_key_model_state.exhausted_until,EXCLUDED.exhausted_until),last_error=EXCLUDED.last_error,updated_at=now()",
+    [keyId, modelId, until, String(message || "quota_exhausted").slice(0, 300)]
+  );
+  await pool.query("UPDATE public.ero_api_keys SET last_error=$2,updated_at=now() WHERE id=$1", [keyId, String(message || "quota_exhausted").slice(0, 300)]);
+}
+async function markPoolKeyInvalid(keyId, message) {
+  await pool.query(
+    "UPDATE public.ero_api_keys SET status='invalid',last_error=$2,updated_at=now() WHERE id=$1",
+    [keyId, String(message || "invalid_api_key").slice(0, 300)]
+  );
+}
+async function submitKeyDonation(req, res) {
+  const body = await readBody(req);
+  if (cleanText(body.website, 200)) return response(res, 202, { ok: true });
+  const provider = cleanText(body.provider, 30).toLowerCase();
+  const providerConfig = KEY_PROVIDER_CONFIG[provider];
+  if (!providerConfig) return response(res, 400, { error: { message: "Пока поддерживается только Kyrune." } });
+  const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+  if (apiKey.length < 12 || apiKey.length > 512 || /[\r\n\s]/.test(apiKey))
+    return response(res, 400, { error: { message: "Проверь API-ключ: он должен быть одной строкой." } });
+  const modelIds = Array.isArray(body.modelIds)
+    ? [...new Set(body.modelIds.map(value => cleanText(value, 80)).filter(value => Object.prototype.hasOwnProperty.call(providerConfig.models, value)))]
+    : [];
+  if (!modelIds.length) return response(res, 400, { error: { message: "Выбери хотя бы одну модель, для которой подходит ключ." } });
+
+  const forwarded = cleanText(req.headers["x-forwarded-for"] || req.headers["x-real-ip"] || "", 200).split(",")[0].trim();
+  const ipHash = forwarded
+    ? crypto.createHmac("sha256", keyPoolEncryptionKey()).update("donation-ip:" + forwarded).digest("hex")
+    : null;
+  if (ipHash) {
+    const recent = await pool.query(
+      "SELECT COUNT(*)::int AS count FROM public.ero_api_keys WHERE submission_ip_hash=$1 AND created_at > now()-interval '1 hour'",
+      [ipHash]
+    );
+    if (Number(recent.rows[0]?.count || 0) >= 5)
+      return response(res, 429, { error: { message: "С этого подключения уже отправлено несколько ключей. Попробуй позже." } });
+  }
+
+  const fingerprint = poolFingerprint(apiKey);
+  const manageToken = crypto.randomBytes(24).toString("base64url");
+  const encrypted = encryptPoolKey(apiKey);
+  const label = cleanText(body.label, 48) || null;
+  try {
+    await pool.query(
+      "INSERT INTO public.ero_api_keys(provider,encrypted_key,fingerprint,donor_token_hash,model_ids,label,submission_ip_hash) " +
+      "VALUES($1,$2,$3,$4,$5,$6,$7)",
+      [provider, encrypted, fingerprint, donorTokenHash(manageToken), modelIds, label, ipHash]
+    );
+  } catch (error) {
+    if (error && error.code === "23505")
+      return response(res, 409, { error: { message: "Этот ключ уже передавали в пул. Повторно добавлять его не нужно." } });
+    throw error;
+  }
+  return response(res, 201, {
+    ok: true,
+    fingerprint,
+    manageToken,
+    models: modelIds,
+    message: "Ключ добавлен в пул. Он хранится в зашифрованном виде и будет выбираться автоматически."
+  });
+}
+async function revokeKeyDonation(req, res, token) {
+  if (!/^[A-Za-z0-9_-]{24,100}$/.test(token))
+    return response(res, 400, { error: { message: "Некорректный токен удаления." } });
+  const result = await pool.query(
+    "UPDATE public.ero_api_keys SET status='revoked',encrypted_key='',last_error='donor_revoked',updated_at=now() " +
+    "WHERE donor_token_hash=$1 AND status <> 'revoked' RETURNING fingerprint",
+    [donorTokenHash(token)]
+  );
+  if (!result.rowCount) return response(res, 404, { error: { message: "Активный ключ с таким токеном не найден." } });
+  return response(res, 200, { ok: true, fingerprint: result.rows[0].fingerprint });
+}
 async function publicChat(req, res) {
-  const apiKey = process.env.KYRUNE_PUBLIC_API_KEY;
-  if (!apiKey) return response(res, 503, {error:{message:"Общий ключ ERO пока не подключён. Попробуй позже или добавь личный ключ Kyrune."}});
   const body = await readBody(req);
   const kind = body.kind;
   const payload = body.payload;
   if (!payload || typeof payload !== "object" || Array.isArray(payload) || !Array.isArray(payload.messages))
-    return response(res, 400, {error:{message:"Некорректный запрос к общему режиму ERO."}});
+    return response(res, 400, { error: { message: "Некорректный запрос к общему режиму ERO." } });
   if (JSON.stringify(payload).length > 480000 || payload.messages.length < 1 || payload.messages.length > 32)
-    return response(res, 413, {error:{message:"Запрос слишком большой. Сократи историю или выбери фото меньшего размера."}});
-  let endpoint, upstreamPayload;
+    return response(res, 413, { error: { message: "Запрос слишком большой. Сократи историю или выбери фото меньшего размера." } });
+
+  let modelId, endpoint, upstreamPayload;
   if (kind === "chat") {
-    const roles = new Set(["system","user","assistant"]);
+    const roles = new Set(["system", "user", "assistant"]);
     let totalChars = 0;
     for (const message of payload.messages) {
       if (!message || !roles.has(message.role) || typeof message.content !== "string")
-        return response(res, 400, {error:{message:"Некорректный формат сообщений для общего режима."}});
+        return response(res, 400, { error: { message: "Некорректный формат сообщений для общего режима." } });
       totalChars += message.content.length;
-      if (totalChars > 36000) return response(res, 413, {error:{message:"История переписки слишком длинная для одного запроса."}});
+      if (totalChars > 36000) return response(res, 413, { error: { message: "История переписки слишком длинная для одного запроса." } });
     }
-    endpoint = "https://kyrune.com/api/v1/chat/completions";
-    upstreamPayload = {model:"kyrune-mini-1.0-free",messages:payload.messages,stream:false};
+    modelId = "kyrune-mini-1.0-free";
+    endpoint = KEY_PROVIDER_CONFIG.kyrune.models[modelId].endpoint;
+    upstreamPayload = { model: modelId, messages: payload.messages, stream: false };
   } else if (kind === "vision") {
     if (payload.messages.length !== 2 || payload.messages[0]?.role !== "system" || payload.messages[1]?.role !== "user" || !Array.isArray(payload.messages[1].content))
-      return response(res, 400, {error:{message:"Некорректный запрос на анализ фотографии."}});
+      return response(res, 400, { error: { message: "Некорректный запрос на анализ фотографии." } });
     const parts = payload.messages[1].content;
     const images = parts.filter(part => part && part.type === "image_url");
     if (images.length < 1 || images.length > 2 || parts.some(part =>
@@ -250,29 +423,59 @@ async function publicChat(req, res) {
       (part.type === "text" && typeof part.text !== "string") ||
       (part.type === "image_url" && (!part.image_url || typeof part.image_url.url !== "string" ||
         !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(part.image_url.url) || part.image_url.url.length > 160000))
-    )) return response(res, 400, {error:{message:"Не удалось проверить прикреплённое фото."}});
-    endpoint = "https://kyrune.red/api/v1/chat/completions";
-    upstreamPayload = {model:"glm-5.3-flash-uncensored",messages:payload.messages,max_tokens:512,stream:false};
+    )) return response(res, 400, { error: { message: "Не удалось проверить прикреплённое фото." } });
+    modelId = "glm-5.3-flash-uncensored";
+    endpoint = KEY_PROVIDER_CONFIG.kyrune.models[modelId].endpoint;
+    upstreamPayload = { model: modelId, messages: payload.messages, max_tokens: 512, stream: false };
   } else {
-    return response(res, 400, {error:{message:"Неизвестный режим общего доступа."}});
+    return response(res, 400, { error: { message: "Неизвестный режим общего доступа." } });
   }
-  try {
-    const upstream = await fetch(endpoint,{
-      method:"POST",
-      headers:{"Authorization":"Bearer "+apiKey,"Content-Type":"application/json","Accept":"application/json"},
-      body:JSON.stringify(upstreamPayload),
-      signal:AbortSignal.timeout(90000)
-    });
-    const data = await upstream.json().catch(()=>({}));
-    if (!upstream.ok) {
-      const detail = data?.error?.message || data?.error || data?.message;
-      return response(res,upstream.status,{error:{message:typeof detail==="string"?detail:"Сервис Kyrune временно недоступен."}});
+
+  let attempted = 0;
+  let hadQuotaExhaustion = false;
+  while (attempted < 100) {
+    const selected = await acquirePoolKey(modelId);
+    if (!selected) {
+      const active = await pool.query(
+        "SELECT COUNT(*)::int AS count FROM public.ero_api_keys WHERE provider='kyrune' AND status='active' AND $1=ANY(model_ids)",
+        [modelId]
+      );
+      const count = Number(active.rows[0]?.count || 0);
+      if (hadQuotaExhaustion || count > 0) {
+        return response(res, 503, { error: { code: "pool_quota_exhausted", message: "Все доступные ключи для этой модели сейчас исчерпали квоту. Пул автоматически попробует их снова после обновления лимитов." } });
+      }
+      return response(res, 503, { error: { code: "pool_empty", message: "Пул ключей для этой модели пока пуст. Можно добавить свой ключ на странице добровольцев." } });
     }
-    return response(res,200,data);
-  } catch (error) {
-    console.error("ERO public Kyrune request failed:",error?.name||"Error");
-    return response(res,502,{error:{message:"Не удалось связаться с Kyrune. Попробуй ещё раз позже."}});
+    attempted++;
+    let upstream;
+    let data;
+    try {
+      upstream = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + selected.apiKey, "Content-Type": "application/json", "Accept": "application/json" },
+        body: JSON.stringify(upstreamPayload),
+        signal: AbortSignal.timeout(90000)
+      });
+      data = await upstream.json().catch(() => ({}));
+    } catch (error) {
+      console.error("ERO key pool upstream request failed:", error?.name || "Error");
+      return response(res, 502, { error: { message: "Не удалось связаться с провайдером. Запрос не переключался на другой ключ, потому что квота не была подтверждена как исчерпанная." } });
+    }
+
+    if (upstream.ok) {
+      await pool.query("UPDATE public.ero_api_keys SET last_error=NULL,updated_at=now() WHERE id=$1", [selected.id]);
+      return response(res, upstream.status, data);
+    }
+    const detail = data?.error?.message || (typeof data?.error === "string" ? data.error : "") || data?.message || "Провайдер отклонил запрос.";
+    if (quotaExhausted(upstream.status, data)) {
+      hadQuotaExhaustion = true;
+      await markPoolKeyExhausted(selected.id, modelId, quotaRetryAt(upstream), detail);
+      continue;
+    }
+    if (upstream.status === 401) await markPoolKeyInvalid(selected.id, detail);
+    return response(res, upstream.status, { error: { code: data?.error?.code || data?.code || "provider_error", message: String(detail).slice(0, 1200) } });
   }
+  return response(res, 503, { error: { code: "pool_attempt_limit", message: "Достигнут предел проверки ключей в одном запросе. Повтори попытку позже." } });
 }
 
 async function main(req, res, forcedPath) {
@@ -292,6 +495,15 @@ async function main(req, res, forcedPath) {
   if (path === "/api/ero/public-chat" && req.method === "POST") {
     if (!originAllowed(req)) return response(res,403,{error:{message:"origin_not_allowed"}});
     return publicChat(req,res);
+  }
+  if (path === "/api/ero/key-donations" && req.method === "POST") {
+    if (!originAllowed(req)) return response(res,403,{error:{message:"origin_not_allowed"}});
+    return submitKeyDonation(req,res);
+  }
+  const keyDonationMatch = path.match(/^\/api\/ero\/key-donations\/([A-Za-z0-9_-]{24,100})$/);
+  if (keyDonationMatch && req.method === "DELETE") {
+    if (!originAllowed(req)) return response(res,403,{error:{message:"origin_not_allowed"}});
+    return revokeKeyDonation(req,res,keyDonationMatch[1]);
   }
 
   if (path === "/api/ero/auth/telegram" && req.method === "POST") {
