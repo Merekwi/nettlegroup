@@ -39,7 +39,7 @@ The schema is live and verified. The API is deployed as Neon Function `nettleapi
 ## Google sign-in for Nettle Group Verify
 
 - Google login uses a server-side OAuth 2.0 authorization-code flow. The client secret is read only by the Neon Function and must never be placed in frontend code.
-- Apply `database/migrations/2026-12-02-google-oauth.sql` before deploying the updated API. It adds Google identity fields and one-time OAuth state storage without deleting existing Telegram profiles.
-- In Google Cloud Console, create an OAuth 2.0 Web application client. Add the authorized JavaScript origin `https://www.nettlegroup.space` and redirect URI `https://api.nettlegroup.space/api/auth/google/callback`.
-- Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` in the Neon Function `nettleapi` environment. Do not commit the real client secret.
+- Apply `database/migrations/2026-12-02-google-oauth.sql` before deploying the updated API. It adds Google identity fields, one-time OAuth state storage, and an encrypted OAuth settings row without deleting existing Telegram profiles.
+- In Google Cloud Console, create an OAuth 2.0 Web application client. Add the authorized JavaScript origin `https://www.nettlegroup.space` and redirect URI `https://api.nettlegroup.space/api/auth/google/callback`. Use the Client ID and Client Secret in the administrator settings form.
+- Configure Google from the administrator's Nettle Group account page under **Вход через Google**. The server encrypts the Client Secret with a key derived from the existing server-only `SESSION_SECRET`; the secret is never returned to the browser. No extra Neon Function environment variables are required.
 - The account page supports linking Google and Telegram to one profile. Matching email addresses alone are not used to merge accounts. Google-only accounts can use Telegram-specific integrations after linking Telegram.
