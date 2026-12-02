@@ -217,6 +217,115 @@ function messageTextForTitle(content) {
   }
 }
 
+
+const PUBLIC_LIMITS = Object.freeze({
+  device: { chat: 15, vision: 2 },
+  global: { chat: 90, vision: 8 }
+});
+function nextUtcResetSeconds() {
+  const now = new Date();
+  const next = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  return Math.max(1, Math.ceil((next - now.getTime()) / 1000));
+}
+async function reservePublicQuota(deviceId, kind) {
+  const deviceHash = crypto.createHash("sha256").update("ero-public:" + deviceId).digest("hex");
+  const client = await pool.connect();
+  let open = false;
+  try {
+    await client.query("BEGIN"); open = true;
+    const dayExpression = "(now() AT TIME ZONE 'UTC')::date";
+    const device = await client.query(
+      "INSERT INTO public.ero_public_usage (usage_day,device_hash,model_type,request_count) " +
+      "VALUES (" + dayExpression + ",$1,$2,1) " +
+      "ON CONFLICT (usage_day,device_hash,model_type) DO UPDATE " +
+      "SET request_count=public.ero_public_usage.request_count+1,updated_at=now() " +
+      "WHERE public.ero_public_usage.request_count < $3 RETURNING request_count",
+      [deviceHash, kind, PUBLIC_LIMITS.device[kind]]
+    );
+    if (!device.rowCount) { await client.query("ROLLBACK"); open=false; return {allowed:false,scope:"device"}; }
+    const global = await client.query(
+      "INSERT INTO public.ero_public_usage (usage_day,device_hash,model_type,request_count) " +
+      "VALUES (" + dayExpression + ",'__global__',$1,1) " +
+      "ON CONFLICT (usage_day,device_hash,model_type) DO UPDATE " +
+      "SET request_count=public.ero_public_usage.request_count+1,updated_at=now() " +
+      "WHERE public.ero_public_usage.request_count < $2 RETURNING request_count",
+      [kind, PUBLIC_LIMITS.global[kind]]
+    );
+    if (!global.rowCount) { await client.query("ROLLBACK"); open=false; return {allowed:false,scope:"global"}; }
+    await client.query("COMMIT"); open=false;
+    return {allowed:true};
+  } catch (error) {
+    if (open) await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally { client.release(); }
+}
+async function publicChat(req, res) {
+  const apiKey = process.env.KYRUNE_PUBLIC_API_KEY;
+  if (!apiKey) return response(res, 503, {error:{message:"Общий ключ ERO пока не подключён. Попробуй позже или добавь личный ключ Kyrune."}});
+  const body = await readBody(req);
+  const deviceId = cleanText(body.deviceId, 64);
+  const kind = body.kind;
+  const payload = body.payload;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(deviceId))
+    return response(res, 400, {error:{message:"Не удалось определить устройство. Обнови страницу и попробуй снова."}});
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) || !Array.isArray(payload.messages))
+    return response(res, 400, {error:{message:"Некорректный запрос к общему режиму ERO."}});
+  if (JSON.stringify(payload).length > 480000 || payload.messages.length < 1 || payload.messages.length > 32)
+    return response(res, 413, {error:{message:"Запрос слишком большой. Сократи историю или выбери фото меньшего размера."}});
+  let endpoint, upstreamPayload;
+  if (kind === "chat") {
+    const roles = new Set(["system","user","assistant"]);
+    let totalChars = 0;
+    for (const message of payload.messages) {
+      if (!message || !roles.has(message.role) || typeof message.content !== "string")
+        return response(res, 400, {error:{message:"Некорректный формат сообщений для общего режима."}});
+      totalChars += message.content.length;
+      if (totalChars > 36000) return response(res, 413, {error:{message:"История переписки слишком длинная для общего режима."}});
+    }
+    endpoint = "https://kyrune.com/api/v1/chat/completions";
+    upstreamPayload = {model:"kyrune-mini-1.0-free",messages:payload.messages,stream:false};
+  } else if (kind === "vision") {
+    if (payload.messages.length !== 2 || payload.messages[0]?.role !== "system" || payload.messages[1]?.role !== "user" || !Array.isArray(payload.messages[1].content))
+      return response(res, 400, {error:{message:"Некорректный запрос на анализ фотографии."}});
+    const parts = payload.messages[1].content;
+    const images = parts.filter(part => part && part.type === "image_url");
+    if (images.length < 1 || images.length > 2 || parts.some(part =>
+      !part || (part.type !== "text" && part.type !== "image_url") ||
+      (part.type === "text" && typeof part.text !== "string") ||
+      (part.type === "image_url" && (!part.image_url || typeof part.image_url.url !== "string" ||
+        !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(part.image_url.url) || part.image_url.url.length > 160000))
+    )) return response(res, 400, {error:{message:"Не удалось проверить прикреплённое фото."}});
+    endpoint = "https://kyrune.red/api/v1/chat/completions";
+    upstreamPayload = {model:"qwen-3.5-27b",messages:payload.messages,max_tokens:384,stream:false};
+  } else {
+    return response(res, 400, {error:{message:"Неизвестный режим общего доступа."}});
+  }
+  const quota = await reservePublicQuota(deviceId, kind);
+  if (!quota.allowed) {
+    const message = quota.scope === "device"
+      ? (kind === "vision" ? "На этом устройстве закончился дневной лимит общих запросов с фото (2 в день)." : "На этом устройстве закончился дневной лимит общего общения (15 запросов в день).")
+      : (kind === "vision" ? "Общая дневная квота ERO на анализ фотографий уже исчерпана." : "Общая дневная квота ERO на текстовые сообщения уже исчерпана.");
+    return response(res, 429, {error:{message,code:"public_quota_exceeded"},retry_after:nextUtcResetSeconds()});
+  }
+  try {
+    const upstream = await fetch(endpoint,{
+      method:"POST",
+      headers:{"Authorization":"Bearer "+apiKey,"Content-Type":"application/json","Accept":"application/json"},
+      body:JSON.stringify(upstreamPayload),
+      signal:AbortSignal.timeout(90000)
+    });
+    const data = await upstream.json().catch(()=>({}));
+    if (!upstream.ok) {
+      const detail = data?.error?.message || data?.error || data?.message;
+      return response(res,upstream.status,{error:{message:typeof detail==="string"?detail:"Сервис Kyrune временно недоступен."}});
+    }
+    return response(res,200,data);
+  } catch (error) {
+    console.error("ERO public Kyrune request failed:",error?.name||"Error");
+    return response(res,502,{error:{message:"Не удалось связаться с Kyrune. Попробуй ещё раз позже."}});
+  }
+}
+
 async function main(req, res, forcedPath) {
   const path = forcedPath || new URL(req.url, "https://localhost").pathname.replace(/\/+$/, "") || "/";
   cors(req, res);
@@ -229,6 +338,11 @@ async function main(req, res, forcedPath) {
   if (path === "/health" && req.method === "GET") {
     await pool.query("SELECT 1");
     return response(res, 200, { ok: true, service: "eroapi" });
+  }
+
+  if (path === "/api/ero/public-chat" && req.method === "POST") {
+    if (!originAllowed(req)) return response(res,403,{error:{message:"origin_not_allowed"}});
+    return publicChat(req,res);
   }
 
   if (path === "/api/ero/auth/telegram" && req.method === "POST") {

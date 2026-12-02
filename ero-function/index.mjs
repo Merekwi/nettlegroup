@@ -7,7 +7,30 @@ export default {
     let body;
 
     if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+      const declaredLength = Number(request.headers.get("content-length") || 0);
+      if (Number.isFinite(declaredLength) && declaredLength > 500000) {
+        const origin = request.headers.get("origin");
+        const sizeHeaders = new Headers({ "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        if (origin && ["https://www.nettlegroup.space", "https://merekwi.github.io"].includes(origin)) {
+          sizeHeaders.set("access-control-allow-origin", origin);
+          sizeHeaders.set("access-control-allow-headers", "Authorization, Content-Type");
+          sizeHeaders.set("access-control-allow-methods", "GET, POST, DELETE, OPTIONS");
+          sizeHeaders.set("vary", "Origin");
+        }
+        return new Response(JSON.stringify({ error: "request_too_large" }), { status: 413, headers: sizeHeaders });
+      }
       const raw = await request.text();
+      if (raw.length > 500000) {
+        const origin = request.headers.get("origin");
+        const sizeHeaders = new Headers({ "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        if (origin && ["https://www.nettlegroup.space", "https://merekwi.github.io"].includes(origin)) {
+          sizeHeaders.set("access-control-allow-origin", origin);
+          sizeHeaders.set("access-control-allow-headers", "Authorization, Content-Type");
+          sizeHeaders.set("access-control-allow-methods", "GET, POST, DELETE, OPTIONS");
+          sizeHeaders.set("vary", "Origin");
+        }
+        return new Response(JSON.stringify({ error: "request_too_large" }), { status: 413, headers: sizeHeaders });
+      }
       if (raw) {
         try { body = JSON.parse(raw); }
         catch (_) {

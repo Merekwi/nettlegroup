@@ -23,6 +23,7 @@ jobs:
       NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
       NETTLE_VERIFY_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       ERO_SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+      KYRUNE_PUBLIC_API_KEY: ${{ secrets.KYRUNE_PUBLIC_API_KEY }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -70,12 +71,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          deploy_args=(
+            --env "NETTLE_VERIFY_BOT_TOKEN=$NETTLE_VERIFY_BOT_TOKEN"
+            --env "ERO_SESSION_SECRET=$ERO_SESSION_SECRET"
+          )
+          if [ -n "${KYRUNE_PUBLIC_API_KEY:-}" ]; then
+            deploy_args+=(--env "KYRUNE_PUBLIC_API_KEY=$KYRUNE_PUBLIC_API_KEY")
+          else
+            echo "KYRUNE_PUBLIC_API_KEY is not configured; public mode will show a setup message."
+          fi
           neon functions deploy eroapi \
             --src ero-function \
             --project-id falling-rain-81241481 \
             --branch br-divine-mud-bg4yk8bu \
-            --env "NETTLE_VERIFY_BOT_TOKEN=$NETTLE_VERIFY_BOT_TOKEN" \
-            --env "ERO_SESSION_SECRET=$ERO_SESSION_SECRET"
+            "${deploy_args[@]}"
 
       - name: Smoke test the function and CORS
         shell: bash
