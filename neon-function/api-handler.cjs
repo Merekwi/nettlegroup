@@ -71,6 +71,95 @@ function verifyTelegram(data) {
   return { id, username: typeof data.username === "string" ? data.username.slice(0,64) : null,
     name: ((typeof data.first_name === "string" ? data.first_name : "")+" "+(typeof data.last_name === "string" ? data.last_name : "")).trim().slice(0,120) || "Пользователь" };
 }
+
+const GOOGLE_STATE_COOKIE = "nettle_google_state";
+function cookieValue(req,name) {
+  const item=(req.headers.cookie||"").split(";").map(v=>v.trim()).find(v=>v.startsWith(name+"="));
+  if(!item)return "";
+  try{return decodeURIComponent(item.slice(name.length+1))}catch(_){return ""}
+}
+function cookieDomainAttribute() {
+  return process.env.COOKIE_DOMAIN ? "; Domain="+process.env.COOKIE_DOMAIN : "";
+}
+function setAccountSessionCookie(res,token) {
+  res.setHeader("Set-Cookie",COOKIE+"="+encodeURIComponent(token)+"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age="+TTL+cookieDomainAttribute());
+}
+function redirectAccount(res,query) {
+  const target=new URL("/account.html",process.env.SITE_ORIGIN||"https://www.nettlegroup.space");
+  for(const [key,value] of Object.entries(query||{}))if(value!=null)target.searchParams.set(key,String(value));
+  res.statusCode=302;res.setHeader("Location",target.toString());res.setHeader("Cache-Control","no-store");res.end();
+}
+function siteNavigationAllowed(req) {
+  const expected=process.env.SITE_ORIGIN;if(!expected)return false;
+  if(req.headers.origin)return req.headers.origin===expected;
+  const ref=req.headers.referer||req.headers.referrer;
+  if(!ref)return true;
+  try{return new URL(ref).origin===expected}catch(_){return false}
+}
+async function startGoogleOAuth(req,res) {
+  if(!process.env.GOOGLE_CLIENT_ID||!process.env.GOOGLE_CLIENT_SECRET)return redirectAccount(res,{google_error:"google_not_configured"});
+  if(!siteNavigationAllowed(req))return out(res,403,{error:"origin_check_failed"});
+  const current=await userFor(req),mode=current?"link":"login";
+  const state=crypto.randomBytes(32).toString("base64url");
+  await pool.query("DELETE FROM public.oauth_login_states WHERE expires_at<now() OR consumed_at IS NOT NULL");
+  await pool.query("INSERT INTO public.oauth_login_states(state_hash,mode,user_id,expires_at) VALUES($1,$2,$3,now()+interval '10 minutes')",[digest(state),mode,current?current.id:null]);
+  const redirectUri=process.env.GOOGLE_REDIRECT_URI||"https://api.nettlegroup.space/api/auth/google/callback";
+  const params=new URLSearchParams({client_id:process.env.GOOGLE_CLIENT_ID,redirect_uri:redirectUri,response_type:"code",scope:"openid email profile",state,prompt:"select_account"});
+  res.setHeader("Set-Cookie",GOOGLE_STATE_COOKIE+"="+encodeURIComponent(state)+"; Path=/api/auth/google/callback; HttpOnly; Secure; SameSite=Lax; Max-Age=600"+cookieDomainAttribute());
+  res.setHeader("Location","https://accounts.google.com/o/oauth2/v2/auth?"+params.toString());
+  res.setHeader("Cache-Control","no-store");res.statusCode=302;res.end();
+}
+async function finishGoogleOAuth(req,res) {
+  const url=new URL(req.url,"https://api.nettlegroup.space");
+  if(url.searchParams.get("error"))return redirectAccount(res,{google_error:"google_cancelled"});
+  const state=url.searchParams.get("state")||"",stateCookie=cookieValue(req,GOOGLE_STATE_COOKIE);
+  if(!state||state.length>256||!stateCookie)return redirectAccount(res,{google_error:"google_state_invalid"});
+  const a=Buffer.from(state),b=Buffer.from(stateCookie);
+  if(a.length!==b.length||!crypto.timingSafeEqual(a,b))return redirectAccount(res,{google_error:"google_state_invalid"});
+  const used=await pool.query("UPDATE public.oauth_login_states SET consumed_at=now() WHERE state_hash=$1 AND consumed_at IS NULL AND expires_at>now() RETURNING mode,user_id",[digest(state)]);
+  if(!used.rowCount)return redirectAccount(res,{google_error:"google_state_invalid"});
+  const oauthState=used.rows[0],code=url.searchParams.get("code")||"";
+  if(!code||code.length>4096)return redirectAccount(res,{google_error:"google_code_missing"});
+  try {
+    const redirectUri=process.env.GOOGLE_REDIRECT_URI||"https://api.nettlegroup.space/api/auth/google/callback";
+    const tokenResponse=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({code,client_id:process.env.GOOGLE_CLIENT_ID||"",client_secret:process.env.GOOGLE_CLIENT_SECRET||"",redirect_uri:redirectUri,grant_type:"authorization_code"})});
+    if(!tokenResponse.ok)throw Object.assign(new Error("google_exchange_failed"),{oauthCode:"google_exchange_failed"});
+    const tokens=await tokenResponse.json();
+    if(!tokens.id_token)throw Object.assign(new Error("google_token_missing"),{oauthCode:"google_token_missing"});
+    const infoResponse=await fetch("https://oauth2.googleapis.com/tokeninfo?id_token="+encodeURIComponent(tokens.id_token));
+    if(!infoResponse.ok)throw Object.assign(new Error("google_token_invalid"),{oauthCode:"google_token_invalid"});
+    const claims=await infoResponse.json(),emailVerified=claims.email_verified===true||claims.email_verified==="true";
+    const issuerOk=claims.iss==="accounts.google.com"||claims.iss==="https://accounts.google.com";
+    if(!issuerOk||claims.aud!==process.env.GOOGLE_CLIENT_ID||Number(claims.exp||0)<=Math.floor(Date.now()/1000)||!claims.sub||typeof claims.sub!=="string"||!claims.email||!emailVerified)
+      throw Object.assign(new Error("google_profile_invalid"),{oauthCode:"google_profile_invalid"});
+    const googleSub=txt(claims.sub,255),email=txt(claims.email,320).toLowerCase();
+    const displayName=txt(claims.name,160)||email.split("@")[0]||"Пользователь";
+    const avatarUrl=typeof claims.picture==="string"&&/^https:\/\//i.test(claims.picture)?claims.picture.slice(0,1000):null;
+    let profile;
+    if(oauthState.mode==="link") {
+      const linked=await pool.query("UPDATE public.user_profiles SET google_sub=$1,email=$2,avatar_url=$3,updated_at=now() WHERE id=$4 AND (google_sub IS NULL OR google_sub=$1) RETURNING id,telegram_id::text,telegram_username,display_name,is_admin,google_sub,email,avatar_url",[googleSub,email,avatarUrl,oauthState.user_id]);
+      if(!linked.rowCount)throw Object.assign(new Error("google_already_linked"),{oauthCode:"google_already_linked"});
+      profile=linked.rows[0];
+    } else {
+      const created=await pool.query(
+        "INSERT INTO public.user_profiles(telegram_id,display_name,email,google_sub,avatar_url) VALUES(NULL,$1,$2,$3,$4) "+
+        "ON CONFLICT (google_sub) WHERE google_sub IS NOT NULL DO UPDATE SET email=EXCLUDED.email,display_name=EXCLUDED.display_name,avatar_url=COALESCE(EXCLUDED.avatar_url,public.user_profiles.avatar_url),updated_at=now() "+
+        "RETURNING id,telegram_id::text,telegram_username,display_name,is_admin,google_sub,email,avatar_url",
+        [displayName,email,googleSub,avatarUrl]
+      );
+      profile=created.rows[0];
+    }
+    const payload={uid:String(profile.id),exp:Math.floor(Date.now()/1000)+TTL};
+    if(profile.telegram_id!=null)payload.tg=String(profile.telegram_id);
+    setAccountSessionCookie(res,issue(payload));
+    return redirectAccount(res,{google:oauthState.mode==="link"?"linked":"success"});
+  } catch(error) {
+    const code=error.oauthCode||(error.code==="23505"?"google_already_linked":"google_login_failed");
+    console.error("Google OAuth callback failed:",code);
+    return redirectAccount(res,{google_error:code});
+  }
+}
+
 function issue(payload) {
   const secret = process.env.SESSION_SECRET;
   if (!secret || secret.length < 32) throw new Error("SESSION_SECRET must be at least 32 characters");
@@ -81,9 +170,9 @@ function issue(payload) {
 function session(req) {
   if (!process.env.SESSION_SECRET) return null;
   const authorization = String(req.headers.authorization || "");
-  const isBearer = /^Bearer\s+/i.test(authorization);
+  const isBearer = /^Bearer\\s+/i.test(authorization);
   let token = "";
-  if (isBearer) token = authorization.replace(/^Bearer\s+/i, "").trim();
+  if (isBearer) token = authorization.replace(/^Bearer\\s+/i, "").trim();
   else {
     const raw = (req.headers.cookie || "").split(";").map(v=>v.trim()).find(v=>v.startsWith(COOKIE+"="));
     if (!raw) return null;
@@ -96,14 +185,22 @@ function session(req) {
   if (actual.length !== expected.length || !crypto.timingSafeEqual(actual,expected)) return null;
   try {
     const p=JSON.parse(Buffer.from(parts[0],"base64url").toString());
-    if (!(p.exp > Math.floor(Date.now()/1000)) || !/^\d{1,20}$/.test(String(p.tg))) return null;
+    const userId = p.uid == null ? null : String(p.uid);
+    const telegramId = p.tg == null ? null : String(p.tg);
+    if (!(p.exp > Math.floor(Date.now()/1000))) return null;
+    if (userId && !/^\\d{1,20}$/.test(userId)) return null;
+    if (telegramId && !/^\\d{1,20}$/.test(telegramId)) return null;
+    if (!userId && !telegramId) return null;
     if (p.aud && (p.aud !== "euromix" || !isBearer)) return null;
-    return String(p.tg);
+    return { userId, telegramId };
   } catch (_) { return null; }
 }
 async function userFor(req) {
-  const id = session(req); if (!id) return null;
-  const r = await pool.query("SELECT id,telegram_id::text,telegram_username,display_name,is_admin FROM public.user_profiles WHERE telegram_id=$1",[id]);
+  const identity = session(req); if (!identity) return null;
+  const fields = "id,telegram_id::text,telegram_username,display_name,is_admin,google_sub,email,avatar_url";
+  const r = identity.userId
+    ? await pool.query("SELECT "+fields+" FROM public.user_profiles WHERE id=$1",[identity.userId])
+    : await pool.query("SELECT "+fields+" FROM public.user_profiles WHERE telegram_id=$1",[identity.telegramId]);
   return r.rows[0] || null;
 }
 function txt(v,n) { return typeof v === "string" ? v.trim().slice(0,n) : ""; }
@@ -2157,17 +2254,42 @@ async function main(req,res,forcedPath) {
 
     return out(res,404,{error:"not_found"});
   }
+  if (path === "/api/auth/google/start" && req.method === "GET") {
+    return startGoogleOAuth(req,res);
+  }
+  if (path === "/api/auth/google/callback" && req.method === "GET") {
+    return finishGoogleOAuth(req,res);
+  }
   if (path === "/api/auth/telegram" && req.method === "POST") {
     if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
-    const data = await readBody(req), ident = verifyTelegram(data);
-    if (!ident) return out(res,401,{error:"telegram_signature_invalid_or_expired"});
+    const data=await readBody(req),ident=verifyTelegram(data);
+    if(!ident)return out(res,401,{error:"telegram_signature_invalid_or_expired"});
     const adminId=String(process.env.INITIAL_ADMIN_TELEGRAM_ID||"");
-    if (!/^\d{1,20}$/.test(adminId)) throw new Error("INITIAL_ADMIN_TELEGRAM_ID is not configured");
-    const r=await pool.query("INSERT INTO public.user_profiles(telegram_id,telegram_username,display_name,is_admin) VALUES($1,$2,$3,$1=$4::bigint) ON CONFLICT(telegram_id) DO UPDATE SET telegram_username=EXCLUDED.telegram_username,display_name=EXCLUDED.display_name,is_admin=public.user_profiles.is_admin OR EXCLUDED.is_admin,updated_at=now() RETURNING id,telegram_id::text,telegram_username,display_name,is_admin",[ident.id,ident.username,ident.name,adminId]);
-    const u=r.rows[0], token=issue({tg:u.telegram_id,exp:Math.floor(Date.now()/1000)+TTL});
-    const cookieDomain = process.env.COOKIE_DOMAIN ? "; Domain=" + process.env.COOKIE_DOMAIN : "";
-    res.setHeader("Set-Cookie",COOKIE+"="+encodeURIComponent(token)+"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age="+TTL+cookieDomain);
-    return out(res,200,{user:{id:u.id,telegramId:u.telegram_id,username:u.telegram_username,displayName:u.display_name,isAdmin:u.is_admin}});
+    if(!/^\\d{1,20}$/.test(adminId))throw new Error("INITIAL_ADMIN_TELEGRAM_ID is not configured");
+    const current=await userFor(req);
+    let u;
+    if(current) {
+      if(ident.id===adminId&&!current.is_admin)return out(res,403,{error:"admin_identity_link_requires_admin_session"});
+      const occupied=await pool.query("SELECT id FROM public.user_profiles WHERE telegram_id=$1",[ident.id]);
+      if(occupied.rowCount&&String(occupied.rows[0].id)!==String(current.id))return out(res,409,{error:"telegram_already_linked"});
+      const linked=await pool.query(
+        "UPDATE public.user_profiles SET telegram_id=$1,telegram_username=$2,display_name=COALESCE(NULLIF($3,''),display_name),updated_at=now() WHERE id=$4 AND (telegram_id IS NULL OR telegram_id=$1) RETURNING id,telegram_id::text,telegram_username,display_name,is_admin,google_sub,email,avatar_url",
+        [ident.id,ident.username,ident.name,current.id]
+      );
+      if(!linked.rowCount)return out(res,409,{error:"telegram_already_linked"});
+      u=linked.rows[0];
+    } else {
+      const r=await pool.query(
+        "INSERT INTO public.user_profiles(telegram_id,telegram_username,display_name,is_admin) VALUES($1,$2,$3,$1=$4::bigint) "+
+        "ON CONFLICT(telegram_id) DO UPDATE SET telegram_username=EXCLUDED.telegram_username,display_name=EXCLUDED.display_name,is_admin=public.user_profiles.is_admin OR EXCLUDED.is_admin,updated_at=now() "+
+        "RETURNING id,telegram_id::text,telegram_username,display_name,is_admin,google_sub,email,avatar_url",
+        [ident.id,ident.username,ident.name,adminId]
+      );
+      u=r.rows[0];
+    }
+    const token=issue({uid:String(u.id),tg:String(u.telegram_id),exp:Math.floor(Date.now()/1000)+TTL});
+    setAccountSessionCookie(res,token);
+    return out(res,200,{user:{id:u.id,telegramId:u.telegram_id,username:u.telegram_username,displayName:u.display_name,isAdmin:u.is_admin,email:u.email,avatarUrl:u.avatar_url,googleLinked:!!u.google_sub,telegramLinked:!!u.telegram_id}});
   }
   if (path === "/api/auth/logout" && req.method === "POST") {
     if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
@@ -2177,12 +2299,13 @@ async function main(req,res,forcedPath) {
   }
   if (path === "/api/session" && req.method === "GET") {
     const u=await userFor(req);
-    return out(res,200,{authenticated:!!u,user:u?{id:u.id,telegramId:u.telegram_id,username:u.telegram_username,displayName:u.display_name,isAdmin:u.is_admin}:null});
+    return out(res,200,{authenticated:!!u,user:u?{id:u.id,telegramId:u.telegram_id,username:u.telegram_username,displayName:u.display_name,isAdmin:u.is_admin,email:u.email,avatarUrl:u.avatar_url,googleLinked:!!u.google_sub,telegramLinked:!!u.telegram_id}:null});
   }
   if (path === "/api/auth/mobile/code" && req.method === "POST") {
     if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
     const u=await userFor(req);
     if (!u) return out(res,401,{error:"authentication_required"});
+    if (!u.telegram_id) return out(res,409,{error:"telegram_account_required"});
     const code=crypto.randomBytes(32).toString("base64url");
     const codeHash=crypto.createHash("sha256").update(code).digest("hex");
     await pool.query(
