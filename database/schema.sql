@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS public.oauth_login_states (
 CREATE INDEX IF NOT EXISTS oauth_login_states_expiry_idx
   ON public.oauth_login_states (expires_at) WHERE consumed_at IS NULL;
 
+-- Optional app-specific return context for Google sign-in from Verify-connected portals.
+ALTER TABLE public.oauth_login_states ADD COLUMN IF NOT EXISTS app TEXT;
+ALTER TABLE public.oauth_login_states ADD COLUMN IF NOT EXISTS app_state TEXT;
+
 CREATE TABLE IF NOT EXISTS public.google_oauth_settings (
   id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
   client_id TEXT NOT NULL,
