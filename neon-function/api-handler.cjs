@@ -2294,7 +2294,7 @@ async function main(req,res,forcedPath) {
     if(!sameOrigin(req))return out(res,403,{error:"origin_check_failed"});
     const d=await readBody(req),token=txt(d.token,128),clientId=txt(d.clientId,256),clientSecret=txt(d.clientSecret,512);
     if(!/^[a-f0-9]{64}$/i.test(token))return out(res,401,{error:"setup_link_invalid_or_expired"});
-    if(!/^\\S{20,256}\\.apps\\.googleusercontent\\.com$/.test(clientId)||clientSecret.length<8||clientSecret.length>512)
+    if(!/^\S{20,256}\.apps\.googleusercontent\.com$/.test(clientId)||clientSecret.length<8||clientSecret.length>512)
       return out(res,400,{error:"invalid_google_oauth_config"});
     const encrypted=encryptGoogleSecret(clientSecret),tokenHash=crypto.createHash("md5").update(token).digest("hex");
     const client=await pool.connect();
