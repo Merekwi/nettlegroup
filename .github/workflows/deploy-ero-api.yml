@@ -54,6 +54,8 @@ jobs:
 
       - name: Check backend syntax
         run: node --check ero-function/api-handler.cjs
+      - name: Test ERO bearer session validation
+        run: node --test ero-function/auth-session.test.cjs
 
       - name: Install Neon CLI and esbuild
         shell: bash

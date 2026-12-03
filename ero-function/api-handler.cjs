@@ -80,7 +80,7 @@ function signSession(payload) {
 }
 function readSession(req) {
   const authorization = req.headers.authorization || "";
-  const match = authorization.match(/^Bearer\\s+([A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)$/);
+  const match = authorization.match(/^Bearer\s+([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/);
   if (!match) return null;
   const parts = match[1].split(".");
   const secret = process.env.ERO_SESSION_SECRET;
@@ -95,8 +95,8 @@ function readSession(req) {
     const nettleUserId = payload.uid == null ? null : String(payload.uid);
     const telegramId = payload.tg == null ? null : String(payload.tg);
     if (payload.aud !== "ero" || !Number.isInteger(payload.exp) || payload.exp <= now) return null;
-    if (nettleUserId && !/^\\d{1,20}$/.test(nettleUserId)) return null;
-    if (telegramId && !/^\\d{1,20}$/.test(telegramId)) return null;
+    if (nettleUserId && !/^\d{1,20}$/.test(nettleUserId)) return null;
+    if (telegramId && !/^\d{1,20}$/.test(telegramId)) return null;
     if (!nettleUserId && !telegramId) return null;
     return {
       nettleUserId,
@@ -617,3 +617,4 @@ async function main(req, res, forcedPath) {
 }
 
 module.exports = main;
+module.exports.readSession = readSession;
