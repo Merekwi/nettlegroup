@@ -24,7 +24,6 @@ jobs:
       NETTLE_VERIFY_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       # Must match the Nettle API's ERO_SESSION_SECRET, which is sourced from the same secret.
       ERO_SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
-      KYRUNE_PUBLIC_API_KEY: ${{ secrets.KYRUNE_PUBLIC_API_KEY }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -60,6 +59,8 @@ jobs:
         run: node --test ero-function/public-chat-size.test.cjs
       - name: Test probabilistic API key routing
         run: node --test ero-function/key-routing.test.cjs
+      - name: Test personal API key encryption
+        run: node --test ero-function/user-api-key.test.cjs
 
       - name: Install Neon CLI and esbuild
         shell: bash
@@ -82,11 +83,6 @@ jobs:
             --env "NETTLE_VERIFY_BOT_TOKEN=$NETTLE_VERIFY_BOT_TOKEN"
             --env "ERO_SESSION_SECRET=$ERO_SESSION_SECRET"
           )
-          if [ -n "${KYRUNE_PUBLIC_API_KEY:-}" ]; then
-            deploy_args+=(--env "KYRUNE_PUBLIC_API_KEY=$KYRUNE_PUBLIC_API_KEY")
-          else
-            echo "KYRUNE_PUBLIC_API_KEY is not configured; public mode will show a setup message."
-          fi
           neon functions deploy eroapi \
             --src ero-function \
             --project-id falling-rain-81241481 \
