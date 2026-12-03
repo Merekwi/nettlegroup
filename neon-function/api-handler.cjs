@@ -147,7 +147,7 @@ async function completeGoogleAppLogin(res,oauthState,profile) {
   if(app==="ero") {
     const payload={uid:userId,aud:"ero",name:displayName,username:username,iat:now,exp:now+30*24*60*60,nonce:crypto.randomBytes(12).toString("hex")};
     if(telegramId)payload.tg=telegramId;
-    const token=issue(payload);
+    const token=issueEroAppSession(payload);
     const target=new URL("https://merekwi.github.io/ero/");
     target.hash=new URLSearchParams({ero_token:token,ero_state:appState}).toString();
     redirectToLocation(res,target.toString());
@@ -279,6 +279,15 @@ function issue(payload) {
   const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const sig = crypto.createHmac("sha256",secret).update(data).digest("base64url");
   return data+"."+sig;
+}
+function issueEroAppSession(payload) {
+  // ERO API validates app tokens with ERO_SESSION_SECRET. Nettle deploys this
+  // variable from the same GitHub secret so the two functions cannot drift.
+  const secret = process.env.ERO_SESSION_SECRET;
+  if (!secret || secret.length < 32) throw new Error("ERO_SESSION_SECRET must be at least 32 characters");
+  const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature = crypto.createHmac("sha256", secret).update(data).digest("base64url");
+  return data + "." + signature;
 }
 function session(req) {
   if (!process.env.SESSION_SECRET) return null;
