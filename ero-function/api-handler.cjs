@@ -323,16 +323,83 @@ function quotaRetryAt(upstream) {
   }
   return nextUtcReset();
 }
+function recencyFactor(timestamp, nowMs, halfLifeMs) {
+  const value = timestamp instanceof Date ? timestamp.getTime() : Date.parse(timestamp || "");
+  if (!Number.isFinite(value)) return 0;
+  const age = Math.max(0, nowMs - value);
+  return Math.pow(0.5, age / halfLifeMs);
+}
+
+// Reliability only nudges the lottery. It can never turn selection into a
+// deterministic "best key wins" rule: every eligible key keeps a non-zero
+// chance, and the maximum weight ratio is deliberately kept below 2:1.
+function poolKeyRoutingWeight(metrics, nowMs = Date.now()) {
+  const successes = Math.max(0, Number(metrics.recent_successes) || 0);
+  const providerErrors = Math.max(0, Number(metrics.recent_provider_errors) || 0);
+  const networkErrors = Math.max(0, Number(metrics.recent_network_errors) || 0);
+  const successFreshness = recencyFactor(metrics.last_success_at, nowMs, 45 * 60 * 1000);
+  const failureFreshness = recencyFactor(metrics.last_failure_at, nowMs, 15 * 60 * 1000);
+  const latestStatus = Number(metrics.latest_status_code) || 0;
+  const latestFailureBoost = latestStatus === 403 ? 1.5 : latestStatus === 429 ? 1.25 : 1;
+
+  // A light Bayesian prior keeps new keys neutral until ERO has real evidence.
+  // Recent success gives a small positive signal; recent failure cools a key
+  // down temporarily. Network faults are down-weighted because they may be
+  // caused by the provider rather than the individual account.
+  const effectiveSuccesses = successes + successFreshness * 1.25;
+  const effectiveFailures = providerErrors + networkErrors * 0.35 +
+    failureFreshness * latestFailureBoost * 1.5;
+  const estimatedAvailability = (2 + effectiveSuccesses) /
+    (3 + effectiveSuccesses + effectiveFailures);
+
+  return 0.7 + 0.6 * Math.min(1, Math.max(0, estimatedAvailability));
+}
+
+function weightedRandomPoolKey(candidates, random = Math.random, nowMs = Date.now()) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  const weights = candidates.map(candidate => poolKeyRoutingWeight(candidate, nowMs));
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  const roll = Math.min(1 - Number.EPSILON, Math.max(0, Number(random()) || 0)) * totalWeight;
+  let cursor = roll;
+  for (let index = 0; index < candidates.length; index += 1) {
+    cursor -= weights[index];
+    if (cursor < 0) return candidates[index];
+  }
+  return candidates[candidates.length - 1];
+}
+
 async function acquirePoolKey(modelId, excludedKeyIds = []) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     const selected = await client.query(
-      "SELECT k.id, k.encrypted_key FROM public.ero_api_keys k " +
+      "WITH recent_stats AS (" +
+      " SELECT key_id, " +
+      " COUNT(*) FILTER (WHERE outcome='success')::int AS recent_successes, " +
+      " COUNT(*) FILTER (WHERE outcome='provider_error')::int AS recent_provider_errors, " +
+      " COUNT(*) FILTER (WHERE outcome='network_error')::int AS recent_network_errors, " +
+      " MAX(attempted_at) FILTER (WHERE outcome='success') AS last_success_at, " +
+      " MAX(attempted_at) FILTER (WHERE outcome IN ('provider_error','network_error')) AS last_failure_at " +
+      " FROM public.ero_api_key_attempts " +
+      " WHERE model_id=$1 AND attempted_at > now()-interval '6 hours' GROUP BY key_id" +
+      "), latest_attempt AS (" +
+      " SELECT DISTINCT ON (key_id) key_id,outcome,status_code,attempted_at " +
+      " FROM public.ero_api_key_attempts WHERE model_id=$1 " +
+      " ORDER BY key_id,attempted_at DESC,id DESC" +
+      ") " +
+      "SELECT k.id,k.encrypted_key, " +
+      "COALESCE(s.recent_successes,0)::int AS recent_successes, " +
+      "COALESCE(s.recent_provider_errors,0)::int AS recent_provider_errors, " +
+      "COALESCE(s.recent_network_errors,0)::int AS recent_network_errors, " +
+      "s.last_success_at,s.last_failure_at,l.outcome AS latest_outcome, " +
+      "l.status_code AS latest_status_code,l.attempted_at AS latest_attempt_at " +
+      "FROM public.ero_api_keys k " +
+      "LEFT JOIN recent_stats s ON s.key_id=k.id " +
+      "LEFT JOIN latest_attempt l ON l.key_id=k.id " +
       "WHERE k.provider='kyrune' AND k.status='active' AND $1 = ANY(k.model_ids) " +
       "AND NOT (k.id = ANY($2::uuid[])) " +
-      "AND NOT EXISTS (SELECT 1 FROM public.ero_api_key_model_state s WHERE s.key_id=k.id AND s.model_id=$3 AND s.exhausted_until > now()) " +
-      "ORDER BY k.last_used_at ASC NULLS FIRST, k.created_at ASC LIMIT 1 " +
+      "AND NOT EXISTS (SELECT 1 FROM public.ero_api_key_model_state q WHERE q.key_id=k.id AND q.model_id=$3 AND q.exhausted_until > now()) " +
+      "ORDER BY k.last_used_at ASC NULLS FIRST,k.created_at ASC " +
       "FOR UPDATE OF k",
       [modelId, excludedKeyIds, quotaBucketModelId(modelId)]
     );
@@ -340,17 +407,38 @@ async function acquirePoolKey(modelId, excludedKeyIds = []) {
       await client.query("COMMIT");
       return null;
     }
+    const candidate = weightedRandomPoolKey(selected.rows);
     await client.query(
-      "UPDATE public.ero_api_keys SET last_used_at=now(), use_count=use_count+1, updated_at=now() WHERE id=$1",
-      [selected.rows[0].id]
+      "UPDATE public.ero_api_keys SET last_used_at=now(),use_count=use_count+1,updated_at=now() WHERE id=$1",
+      [candidate.id]
     );
     await client.query("COMMIT");
-    return { id: selected.rows[0].id, apiKey: decryptPoolKey(selected.rows[0].encrypted_key) };
+    return { id: candidate.id, apiKey: decryptPoolKey(candidate.encrypted_key) };
   } catch (error) {
     try { await client.query("ROLLBACK"); } catch (_) {}
     throw error;
   } finally {
     client.release();
+  }
+}
+
+async function recordPoolKeyAttempt(keyId, modelId, outcome, statusCode, errorCode, latencyMs) {
+  try {
+    const safeCode = String(errorCode || "").replace(/[^a-zA-Z0-9_.:-]/g, "_").slice(0, 96) || null;
+    await pool.query(
+      "INSERT INTO public.ero_api_key_attempts(key_id,model_id,outcome,status_code,error_code,latency_ms) " +
+      "VALUES($1,$2,$3,$4,$5,$6)",
+      [keyId, modelId, outcome, Number.isInteger(statusCode) ? statusCode : null, safeCode,
+        Number.isFinite(latencyMs) ? Math.max(0, Math.round(latencyMs)) : null]
+    );
+    // Opportunistic retention cleanup keeps the telemetry table bounded without
+    // putting a DELETE on every request's critical path.
+    if (Math.random() < 0.03) {
+      await pool.query("DELETE FROM public.ero_api_key_attempts WHERE attempted_at < now()-interval '30 days'");
+    }
+  } catch (error) {
+    // Routing telemetry is advisory. Never let a metrics write break a chat.
+    console.error("ERO key routing telemetry write failed:", error?.message || "database_error");
   }
 }
 async function markPoolKeyExhausted(keyId, modelId, until, message) {
@@ -520,6 +608,7 @@ async function publicChat(req, res) {
 
     let upstream;
     let data;
+    const attemptStartedAt = Date.now();
     try {
       upstream = await fetch(endpoint, {
         method: "POST",
@@ -532,12 +621,14 @@ async function publicChat(req, res) {
       const networkMessage = "Не удалось связаться с провайдером: " + (error?.name || "network_error");
       console.error("ERO key pool upstream request failed:", error?.name || "Error");
       await recordPoolKeyError(selected.id, 502, "provider_connection_error", networkMessage);
+      await recordPoolKeyAttempt(selected.id, modelId, "network_error", 502, "provider_connection_error", Date.now() - attemptStartedAt);
       lastProviderFailure = { status: 502, code: "provider_connection_error", message: networkMessage };
       continue;
     }
 
     if (upstream.ok) {
       await pool.query("UPDATE public.ero_api_keys SET last_error=NULL,updated_at=now() WHERE id=$1", [selected.id]);
+      await recordPoolKeyAttempt(selected.id, modelId, "success", upstream.status, null, Date.now() - attemptStartedAt);
       return response(res, upstream.status, data);
     }
 
@@ -546,9 +637,15 @@ async function publicChat(req, res) {
     if (quotaExhausted(upstream.status, data)) {
       hadQuotaExhaustion = true;
       await markPoolKeyExhausted(selected.id, quotaBucketModelId(modelId), quotaRetryAt(upstream), detail);
+      await recordPoolKeyAttempt(selected.id, modelId, "quota_exhausted", upstream.status, providerCode, Date.now() - attemptStartedAt);
     } else {
-      if (upstream.status === 401) await markPoolKeyInvalid(selected.id, detail);
-      else await recordPoolKeyError(selected.id, upstream.status, providerCode, detail);
+      if (upstream.status === 401) {
+        await markPoolKeyInvalid(selected.id, detail);
+        await recordPoolKeyAttempt(selected.id, modelId, "invalid_key", upstream.status, providerCode, Date.now() - attemptStartedAt);
+      } else {
+        await recordPoolKeyError(selected.id, upstream.status, providerCode, detail);
+        await recordPoolKeyAttempt(selected.id, modelId, "provider_error", upstream.status, providerCode, Date.now() - attemptStartedAt);
+      }
       lastProviderFailure = { status: upstream.status, code: providerCode, message: detail };
     }
 
@@ -703,4 +800,6 @@ module.exports.isPublicPayloadTooLarge = isPublicPayloadTooLarge;
 module.exports.resolveTextModel = resolveTextModel;
 module.exports.quotaBucketModelId = quotaBucketModelId;
 module.exports.shouldFailoverProviderStatus = shouldFailoverProviderStatus;
+module.exports.poolKeyRoutingWeight = poolKeyRoutingWeight;
+module.exports.weightedRandomPoolKey = weightedRandomPoolKey;
 module.exports.readSession = readSession;
