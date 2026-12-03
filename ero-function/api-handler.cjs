@@ -392,11 +392,12 @@ async function revokeKeyDonation(req, res, token) {
   return response(res, 200, { ok: true, fingerprint: result.rows[0].fingerprint });
 }
 const MAX_PUBLIC_PAYLOAD_BYTES = 480000;
-const MAX_PUBLIC_MESSAGES = 33; // up to 32 dialogue messages plus one system instruction
 
+// There is deliberately no message-count limit. Only the serialized request
+// size and model context budget are bounded by the transport/provider.
 function isPublicPayloadTooLarge(payload) {
   return Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_PUBLIC_PAYLOAD_BYTES ||
-    payload.messages.length < 1 || payload.messages.length > MAX_PUBLIC_MESSAGES;
+    payload.messages.length < 1;
 }
 
 async function publicChat(req, res) {
