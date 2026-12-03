@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { isPublicPayloadTooLarge, shouldFailoverProviderStatus, resolveTextModel } = require("./api-handler.cjs");
+const { isPublicPayloadTooLarge, shouldFailoverProviderStatus, resolveTextModel, quotaBucketModelId } = require("./api-handler.cjs");
 
 const system = { role: "system", content: "system" };
 const turn = (index) => ({ role: index % 2 ? "user" : "assistant", content: "message " + index });
@@ -60,4 +60,11 @@ test("resolves every supported text model to the Kyrune chat endpoint", () => {
 test("does not allow vision-only or unknown models in text chat", () => {
   assert.equal(resolveTextModel("glm-5.3-flash-uncensored"), null);
   assert.equal(resolveTextModel("some-unlisted-model"), null);
+});
+
+test("keeps Kyrune Mini quota separate and shares advanced-model quota", () => {
+  assert.equal(quotaBucketModelId("kyrune-mini-1.0-free"), "kyrune-mini-1.0-free");
+  for (const id of ["euryale-70b-v2.3", "magnum-v4-70b-se", "glm-5.3", "glm-5.3-flash"]) {
+    assert.equal(quotaBucketModelId(id), "kyrune-other-models", id);
+  }
 });
