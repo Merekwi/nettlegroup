@@ -286,17 +286,18 @@ function quotaRetryAt(upstream) {
   }
   return nextUtcReset();
 }
-async function acquirePoolKey(modelId) {
+async function acquirePoolKey(modelId, excludedKeyIds = []) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     const selected = await client.query(
       "SELECT k.id, k.encrypted_key FROM public.ero_api_keys k " +
       "WHERE k.provider='kyrune' AND k.status='active' AND $1 = ANY(k.model_ids) " +
+      "AND NOT (k.id = ANY($2::uuid[])) " +
       "AND NOT EXISTS (SELECT 1 FROM public.ero_api_key_model_state s WHERE s.key_id=k.id AND s.model_id=$1 AND s.exhausted_until > now()) " +
       "ORDER BY k.last_used_at ASC NULLS FIRST, k.created_at ASC LIMIT 1 " +
       "FOR UPDATE OF k",
-      [modelId]
+      [modelId, excludedKeyIds]
     );
     if (!selected.rowCount) {
       await client.query("COMMIT");
@@ -329,6 +330,17 @@ async function markPoolKeyInvalid(keyId, message) {
     "UPDATE public.ero_api_keys SET status='invalid',last_error=$2,updated_at=now() WHERE id=$1",
     [keyId, String(message || "invalid_api_key").slice(0, 300)]
   );
+}
+async function recordPoolKeyError(keyId, status, code, message) {
+  const safeDetail = String(message || "provider_error").replace(/\s+/g, " ").slice(0, 220);
+  const summary = ("provider_http_" + status + (code ? ":" + String(code).slice(0, 48) : "") + ": " + safeDetail).slice(0, 300);
+  await pool.query(
+    "UPDATE public.ero_api_keys SET last_error=$2,updated_at=now() WHERE id=$1 AND status='active'",
+    [keyId, summary]
+  );
+}
+function shouldFailoverProviderStatus(status) {
+  return !Number.isInteger(status) || status < 200 || status >= 300;
 }
 async function submitKeyDonation(req, res) {
   const body = await readBody(req);
@@ -441,9 +453,18 @@ async function publicChat(req, res) {
   }
 
   let hadQuotaExhaustion = false;
+  let lastProviderFailure = null;
+  const attemptedKeyIds = new Set();
   while (true) {
-    const selected = await acquirePoolKey(modelId);
+    const selected = await acquirePoolKey(modelId, [...attemptedKeyIds]);
     if (!selected) {
+      if (lastProviderFailure) {
+        const message = "Все доступные ключи уже попробованы. Последний отказ провайдера (" +
+          lastProviderFailure.status + "): " + String(lastProviderFailure.message).slice(0, 900);
+        return response(res, lastProviderFailure.status >= 400 && lastProviderFailure.status <= 599 ? lastProviderFailure.status : 502, {
+          error: { code: lastProviderFailure.code || "provider_error", message }
+        });
+      }
       const active = await pool.query(
         "SELECT COUNT(*)::int AS count FROM public.ero_api_keys WHERE provider='kyrune' AND status='active' AND $1=ANY(model_ids)",
         [modelId]
@@ -454,6 +475,8 @@ async function publicChat(req, res) {
       }
       return response(res, 503, { error: { code: "pool_empty", message: "Пул ключей для этой модели пока пуст. Добавить ключ можно здесь: https://merekwi.github.io/ero/keys.html" } });
     }
+    attemptedKeyIds.add(selected.id);
+
     let upstream;
     let data;
     try {
@@ -465,22 +488,31 @@ async function publicChat(req, res) {
       });
       data = await upstream.json().catch(() => ({}));
     } catch (error) {
+      const networkMessage = "Не удалось связаться с провайдером: " + (error?.name || "network_error");
       console.error("ERO key pool upstream request failed:", error?.name || "Error");
-      return response(res, 502, { error: { message: "Не удалось связаться с провайдером. Запрос не переключался на другой ключ, потому что квота не была подтверждена как исчерпанная." } });
+      await recordPoolKeyError(selected.id, 502, "provider_connection_error", networkMessage);
+      lastProviderFailure = { status: 502, code: "provider_connection_error", message: networkMessage };
+      continue;
     }
 
     if (upstream.ok) {
       await pool.query("UPDATE public.ero_api_keys SET last_error=NULL,updated_at=now() WHERE id=$1", [selected.id]);
       return response(res, upstream.status, data);
     }
+
     const detail = data?.error?.message || (typeof data?.error === "string" ? data.error : "") || data?.message || "Провайдер отклонил запрос.";
+    const providerCode = data?.error?.code || data?.code || "provider_error";
     if (quotaExhausted(upstream.status, data)) {
       hadQuotaExhaustion = true;
       await markPoolKeyExhausted(selected.id, modelId, quotaRetryAt(upstream), detail);
-      continue;
+    } else {
+      if (upstream.status === 401) await markPoolKeyInvalid(selected.id, detail);
+      else await recordPoolKeyError(selected.id, upstream.status, providerCode, detail);
+      lastProviderFailure = { status: upstream.status, code: providerCode, message: detail };
     }
-    if (upstream.status === 401) await markPoolKeyInvalid(selected.id, detail);
-    return response(res, upstream.status, { error: { code: data?.error?.code || data?.code || "provider_error", message: String(detail).slice(0, 1200) } });
+
+    // Every non-2xx provider response gets one retry with a different pool key.
+    if (shouldFailoverProviderStatus(upstream.status)) continue;
   }
 }
 
@@ -627,4 +659,5 @@ async function main(req, res, forcedPath) {
 
 module.exports = main;
 module.exports.isPublicPayloadTooLarge = isPublicPayloadTooLarge;
+module.exports.shouldFailoverProviderStatus = shouldFailoverProviderStatus;
 module.exports.readSession = readSession;
