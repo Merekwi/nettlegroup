@@ -748,7 +748,12 @@ async function main(req, res, forcedPath) {
   }
   if (path === "/api/ero/key-donations" && req.method === "POST") {
     if (!originAllowed(req)) return response(res,403,{error:{message:"origin_not_allowed"}});
-    return submitKeyDonation(req,res);
+    return response(res, 410, {
+      error: {
+        code: "shared_pool_disabled",
+        message: "Общий пул отключён. Добавь личный API-ключ в настройках ERO."
+      }
+    });
   }
   const keyDonationMatch = path.match(/^\/api\/ero\/key-donations\/([A-Za-z0-9_-]{24,100})$/);
   if (keyDonationMatch && req.method === "DELETE") {
