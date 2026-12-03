@@ -224,16 +224,47 @@ const KEY_PROVIDER_CONFIG = {
     title: "Kyrune",
     models: {
       "kyrune-mini-1.0-free": {
+        title: "Kyrune Mini 1.0",
+        endpoint: "https://kyrune.com/api/v1/chat/completions",
+        kind: "chat"
+      },
+      "euryale-70b-v2.3": {
+        title: "Euryale 70B v2.3",
+        endpoint: "https://kyrune.com/api/v1/chat/completions",
+        kind: "chat"
+      },
+      "magnum-v4-70b-se": {
+        title: "Magnum v4 70B SE",
+        endpoint: "https://kyrune.com/api/v1/chat/completions",
+        kind: "chat"
+      },
+      "glm-5.3": {
+        title: "GLM-5.3",
+        endpoint: "https://kyrune.com/api/v1/chat/completions",
+        kind: "chat"
+      },
+      "glm-5.3-flash": {
+        title: "GLM-5.3 Flash",
         endpoint: "https://kyrune.com/api/v1/chat/completions",
         kind: "chat"
       },
       "glm-5.3-flash-uncensored": {
+        title: "GLM-5.3 Flash Uncensored",
         endpoint: "https://kyrune.red/api/v1/chat/completions",
         kind: "vision"
       }
     }
   }
 };
+
+const DEFAULT_TEXT_MODEL_ID = "kyrune-mini-1.0-free";
+
+function resolveTextModel(modelId) {
+  const selectedId = typeof modelId === "string" && modelId ? modelId : DEFAULT_TEXT_MODEL_ID;
+  const config = KEY_PROVIDER_CONFIG.kyrune.models[selectedId];
+  if (!config || config.kind !== "chat") return null;
+  return { id: selectedId, endpoint: config.endpoint, title: config.title };
+}
 
 function keyPoolEncryptionKey() {
   const secret = process.env.ERO_SESSION_SECRET;
@@ -431,8 +462,12 @@ async function publicChat(req, res) {
       totalChars += message.content.length;
       if (totalChars > 36000) return response(res, 413, { error: { message: "История переписки слишком длинная для одного запроса." } });
     }
-    modelId = "kyrune-mini-1.0-free";
-    endpoint = KEY_PROVIDER_CONFIG.kyrune.models[modelId].endpoint;
+    const selectedModel = resolveTextModel(payload.model);
+    if (!selectedModel) {
+      return response(res, 400, { error: { code: "unsupported_model", message: "Выбранная текстовая модель не поддерживается ERO." } });
+    }
+    modelId = selectedModel.id;
+    endpoint = selectedModel.endpoint;
     upstreamPayload = { model: modelId, messages: payload.messages, stream: false };
   } else if (kind === "vision") {
     if (payload.messages.length !== 2 || payload.messages[0]?.role !== "system" || payload.messages[1]?.role !== "user" || !Array.isArray(payload.messages[1].content))
@@ -659,5 +694,6 @@ async function main(req, res, forcedPath) {
 
 module.exports = main;
 module.exports.isPublicPayloadTooLarge = isPublicPayloadTooLarge;
+module.exports.resolveTextModel = resolveTextModel;
 module.exports.shouldFailoverProviderStatus = shouldFailoverProviderStatus;
 module.exports.readSession = readSession;
