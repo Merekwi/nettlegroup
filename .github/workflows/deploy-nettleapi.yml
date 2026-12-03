@@ -26,6 +26,7 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       INITIAL_ADMIN_TELEGRAM_ID: ${{ secrets.INITIAL_ADMIN_TELEGRAM_ID }}
       SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+      ERO_SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
       SITE_ORIGIN: ${{ secrets.SITE_ORIGIN }}
     steps:
       - name: Checkout repository
@@ -40,7 +41,7 @@ jobs:
         shell: bash
         run: |
           missing=0
-          for key in NEON_API_KEY TELEGRAM_BOT_TOKEN INITIAL_ADMIN_TELEGRAM_ID SESSION_SECRET SITE_ORIGIN; do
+          for key in NEON_API_KEY TELEGRAM_BOT_TOKEN INITIAL_ADMIN_TELEGRAM_ID SESSION_SECRET ERO_SESSION_SECRET SITE_ORIGIN; do
             if [ -z "${!key}" ]; then
               echo "::error::Required GitHub Actions secret is missing: $key"
               missing=1
@@ -90,6 +91,7 @@ jobs:
             --env "TELEGRAM_BOT_TOKEN=$TELEGRAM_BOT_TOKEN" \
             --env "INITIAL_ADMIN_TELEGRAM_ID=$INITIAL_ADMIN_TELEGRAM_ID" \
             --env "SESSION_SECRET=$SESSION_SECRET" \
+            --env "ERO_SESSION_SECRET=$ERO_SESSION_SECRET" \
             --env "SITE_ORIGIN=$SITE_ORIGIN"
 
       - name: Smoke test API CORS and session endpoint
