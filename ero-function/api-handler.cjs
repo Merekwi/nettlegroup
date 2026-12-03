@@ -762,8 +762,25 @@ async function publicChat(req, res) {
     const selected = await acquirePoolKey(modelId, [...attemptedKeyIds]);
     if (!selected) {
       if (lastProviderFailure) {
-        const message = "Все доступные ключи уже попробованы. Последний отказ провайдера (" +
-          lastProviderFailure.status + "): " + String(lastProviderFailure.message).slice(0, 900);
+        const providerCode = String(lastProviderFailure.code || "").toUpperCase();
+        if (lastProviderFailure.status === 429 && providerCode === "KYRUNE_BUSY_WRITING") {
+          return response(res, 429, {
+            error: {
+              code: "provider_busy_writing",
+              message: "Kyrune ещё формирует предыдущий ответ. Подожди около 10 секунд и отправь сообщение снова. Не отправляй несколько запросов подряд."
+            }
+          });
+        }
+        if (lastProviderFailure.status === 502 && providerCode === "PROVIDER_TIMEOUT") {
+          return response(res, 502, {
+            error: {
+              code: "provider_timeout",
+              message: "Kyrune не успел подготовить ответ за 90 секунд. Это временный тайм-аут, а не ошибка API-ключа. Подожди немного и повтори запрос."
+            }
+          });
+        }
+        const message = "Провайдер не принял запрос (" + lastProviderFailure.status + "). " +
+          String(lastProviderFailure.message).slice(0, 700);
         return response(res, lastProviderFailure.status >= 400 && lastProviderFailure.status <= 599 ? lastProviderFailure.status : 502, {
           error: { code: lastProviderFailure.code || "provider_error", message }
         });
@@ -792,11 +809,15 @@ async function publicChat(req, res) {
       });
       data = await upstream.json().catch(() => ({}));
     } catch (error) {
-      const networkMessage = "Не удалось связаться с провайдером: " + (error?.name || "network_error");
+      const isTimeout = error?.name === "TimeoutError" || error?.name === "AbortError";
+      const failureCode = isTimeout ? "provider_timeout" : "provider_connection_error";
+      const networkMessage = isTimeout
+        ? "Kyrune did not answer within the 90-second request timeout."
+        : "Не удалось связаться с Kyrune: " + (error?.name || "network_error");
       console.error("ERO key pool upstream request failed:", error?.name || "Error");
-      await recordPoolKeyError(selected.id, 502, "provider_connection_error", networkMessage);
-      await recordPoolKeyAttempt(selected.id, modelId, "network_error", 502, "provider_connection_error", Date.now() - attemptStartedAt);
-      lastProviderFailure = { status: 502, code: "provider_connection_error", message: networkMessage };
+      await recordPoolKeyError(selected.id, 502, failureCode, networkMessage);
+      await recordPoolKeyAttempt(selected.id, modelId, "network_error", 502, failureCode, Date.now() - attemptStartedAt);
+      lastProviderFailure = { status: 502, code: failureCode.toUpperCase(), message: networkMessage };
       continue;
     }
 
