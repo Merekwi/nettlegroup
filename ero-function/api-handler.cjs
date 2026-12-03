@@ -391,13 +391,21 @@ async function revokeKeyDonation(req, res, token) {
   if (!result.rowCount) return response(res, 404, { error: { message: "Активный ключ с таким токеном не найден." } });
   return response(res, 200, { ok: true, fingerprint: result.rows[0].fingerprint });
 }
+const MAX_PUBLIC_PAYLOAD_BYTES = 480000;
+const MAX_PUBLIC_MESSAGES = 33; // up to 32 dialogue messages plus one system instruction
+
+function isPublicPayloadTooLarge(payload) {
+  return Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_PUBLIC_PAYLOAD_BYTES ||
+    payload.messages.length < 1 || payload.messages.length > MAX_PUBLIC_MESSAGES;
+}
+
 async function publicChat(req, res) {
   const body = await readBody(req);
   const kind = body.kind;
   const payload = body.payload;
   if (!payload || typeof payload !== "object" || Array.isArray(payload) || !Array.isArray(payload.messages))
     return response(res, 400, { error: { message: "Некорректный запрос к общему режиму ERO." } });
-  if (JSON.stringify(payload).length > 480000 || payload.messages.length < 1 || payload.messages.length > 32)
+  if (isPublicPayloadTooLarge(payload))
     return response(res, 413, { error: { message: "Запрос слишком большой. Сократи историю или выбери фото меньшего размера." } });
 
   let modelId, endpoint, upstreamPayload;
@@ -617,4 +625,5 @@ async function main(req, res, forcedPath) {
 }
 
 module.exports = main;
+module.exports.isPublicPayloadTooLarge = isPublicPayloadTooLarge;
 module.exports.readSession = readSession;
