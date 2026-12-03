@@ -660,32 +660,29 @@ async function publicChat(req, res) {
   const kind = body.kind;
   const payload = body.payload;
   if (!payload || typeof payload !== "object" || Array.isArray(payload) || !Array.isArray(payload.messages))
-    return response(res, 400, { error: { message: "Некорректный запрос ERO." } });
+    return response(res, 400, { error: { message: "Некорректный запрос к общему режиму ERO." } });
   if (isPublicPayloadTooLarge(payload))
     return response(res, 413, { error: { message: "Запрос слишком большой. Сократи историю или выбери фото меньшего размера." } });
 
-  let modelId;
-  let endpoint;
-  let upstreamPayload;
+  let modelId, endpoint, upstreamPayload;
   if (kind === "chat") {
     const roles = new Set(["system", "user", "assistant"]);
     let totalChars = 0;
     for (const message of payload.messages) {
       if (!message || !roles.has(message.role) || typeof message.content !== "string")
-        return response(res, 400, { error: { message: "Некорректный формат сообщений." } });
+        return response(res, 400, { error: { message: "Некорректный формат сообщений для общего режима." } });
       totalChars += message.content.length;
-      if (totalChars > 36000)
-        return response(res, 413, { error: { message: "История переписки слишком длинная для одного запроса." } });
+      if (totalChars > 36000) return response(res, 413, { error: { message: "История переписки слишком длинная для одного запроса." } });
     }
     const selectedModel = resolveTextModel(payload.model);
-    if (!selectedModel)
+    if (!selectedModel) {
       return response(res, 400, { error: { code: "unsupported_model", message: "Выбранная текстовая модель не поддерживается ERO." } });
+    }
     modelId = selectedModel.id;
     endpoint = selectedModel.endpoint;
     upstreamPayload = { model: modelId, messages: payload.messages, stream: false };
   } else if (kind === "vision") {
-    if (payload.messages.length !== 2 || payload.messages[0]?.role !== "system" ||
-        payload.messages[1]?.role !== "user" || !Array.isArray(payload.messages[1].content))
+    if (payload.messages.length !== 2 || payload.messages[0]?.role !== "system" || payload.messages[1]?.role !== "user" || !Array.isArray(payload.messages[1].content))
       return response(res, 400, { error: { message: "Некорректный запрос на анализ фотографии." } });
     const parts = payload.messages[1].content;
     const images = parts.filter(part => part && part.type === "image_url");
@@ -699,73 +696,138 @@ async function publicChat(req, res) {
     endpoint = KEY_PROVIDER_CONFIG.kyrune.models[modelId].endpoint;
     upstreamPayload = { model: modelId, messages: payload.messages, max_tokens: 512, stream: false };
   } else {
-    return response(res, 400, { error: { message: "Неизвестный режим ERO." } });
+    return response(res, 400, { error: { message: "Неизвестный режим общего доступа." } });
   }
 
-  const user = await authenticatedUser(req);
-  if (!user)
-    return response(res, 401, { error: { code: "authentication_required", message: "Войди через NettleGroup Verify, чтобы использовать личный API-ключ." } });
 
-  const keyResult = await pool.query(
-    "SELECT provider,encrypted_key FROM public.ero_user_api_keys WHERE user_id=$1 ORDER BY updated_at DESC LIMIT 1",
-    [user.id]
-  );
-  const savedKey = keyResult.rows[0];
-  if (!savedKey)
-    return response(res, 409, { error: { code: "api_key_required", message: "Добавь свой API-ключ Kyrune в настройках ERO." } });
-  if (savedKey.provider !== "kyrune")
-    return response(res, 400, { error: { code: "unsupported_provider", message: "Провайдер этого ключа пока не поддерживается." } });
-
-  let apiKey;
-  try {
-    apiKey = decryptUserApiKey(savedKey.encrypted_key);
-  } catch (error) {
-    console.error("ERO personal API key decryption failed.");
-    return response(res, 500, { error: { code: "api_key_storage_error", message: "Не удалось расшифровать сохранённый ключ. Удали его и добавь заново." } });
-  }
-
-  const attemptStartedAt = Date.now();
-  let upstream;
-  let data;
-  try {
-    upstream = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json", "Accept": "application/json" },
-      body: JSON.stringify(upstreamPayload),
-      signal: AbortSignal.timeout(90000)
-    });
-    data = await upstream.json().catch(() => ({}));
-  } catch (error) {
-    const networkMessage = "Не удалось связаться с провайдером: " + (error?.name || "network_error");
-    await pool.query(
-      "UPDATE public.ero_user_api_keys SET last_used_at=now(),last_error=$2,updated_at=now() WHERE user_id=$1 AND provider=$3",
-      [user.id, networkMessage, savedKey.provider]
-    ).catch(() => {});
-    console.error("ERO personal API request failed:", error?.name || "Error");
-    return response(res, 502, { error: { code: "provider_connection_error", message: networkMessage } });
-  }
-
-  if (upstream.ok) {
-    await pool.query(
-      "UPDATE public.ero_user_api_keys SET last_used_at=now(),last_error=NULL,updated_at=now() WHERE user_id=$1 AND provider=$2",
-      [user.id, savedKey.provider]
+  // A saved personal key remains an optional per-account route. When it exists,
+  // it is used only for that authenticated account; everyone else uses the pool.
+  const user = await authenticatedUser(req).catch(() => null);
+  if (user) {
+    const personalResult = await pool.query(
+      "SELECT provider,encrypted_key FROM public.ero_user_api_keys WHERE user_id=$1 ORDER BY updated_at DESC LIMIT 1",
+      [user.id]
     );
-    return response(res, upstream.status, data);
+    const personal = personalResult.rows[0];
+    if (personal) {
+      let personalKey;
+      try {
+        if (personal.provider !== "kyrune") throw new Error("unsupported_provider");
+        personalKey = decryptUserApiKey(personal.encrypted_key);
+      } catch (_) {
+        return response(res, 500, { error: { code: "api_key_storage_error", message: "Не удалось прочитать личный ключ. Удали его и добавь заново или продолжи без него после удаления." } });
+      }
+      const started = Date.now();
+      let upstream;
+      let data;
+      try {
+        upstream = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Authorization": "Bearer " + personalKey, "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify(upstreamPayload),
+          signal: AbortSignal.timeout(90000)
+        });
+        data = await upstream.json().catch(() => ({}));
+      } catch (error) {
+        const message = "Не удалось связаться с провайдером: " + (error?.name || "network_error");
+        await pool.query(
+          "UPDATE public.ero_user_api_keys SET last_used_at=now(),last_error=$2,updated_at=now() WHERE user_id=$1 AND provider=$3",
+          [user.id, message, personal.provider]
+        ).catch(() => {});
+        return response(res, 502, { error: { code: "provider_connection_error", message } });
+      }
+      if (upstream.ok) {
+        await pool.query(
+          "UPDATE public.ero_user_api_keys SET last_used_at=now(),last_error=NULL,updated_at=now() WHERE user_id=$1 AND provider=$2",
+          [user.id, personal.provider]
+        ).catch(() => {});
+        return response(res, upstream.status, data);
+      }
+      const failure = classifyProviderFailure(upstream.status, data);
+      const detail = data?.error?.message || (typeof data?.error === "string" ? data.error : "") || data?.message || failure.message;
+      await pool.query(
+        "UPDATE public.ero_user_api_keys SET last_used_at=now(),last_error=$2,updated_at=now() WHERE user_id=$1 AND provider=$3",
+        [user.id, upstream.status + ": " + String(detail).replace(/\\s+/g, " ").slice(0, 900), personal.provider]
+      ).catch(() => {});
+      return response(res, upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, {
+        error: { code: failure.code, message: failure.message }
+      });
+    }
   }
 
-  const failure = classifyProviderFailure(upstream.status, data);
-  const rawDetail = data?.error?.message ||
-    (typeof data?.error === "string" ? data.error : "") ||
-    data?.message || failure.message;
-  const safeDetail = String(rawDetail).replace(/\\s+/g, " ").slice(0, 900);
-  await pool.query(
-    "UPDATE public.ero_user_api_keys SET last_used_at=now(),last_error=$2,updated_at=now() WHERE user_id=$1 AND provider=$3",
-    [user.id, upstream.status + ": " + safeDetail, savedKey.provider]
-  );
-  return response(res, upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, {
-    error: { code: failure.code, message: failure.message }
-  });
+  let hadQuotaExhaustion = false;
+  let lastProviderFailure = null;
+  const attemptedKeyIds = new Set();
+  while (true) {
+    const selected = await acquirePoolKey(modelId, [...attemptedKeyIds]);
+    if (!selected) {
+      if (lastProviderFailure) {
+        const message = "Все доступные ключи уже попробованы. Последний отказ провайдера (" +
+          lastProviderFailure.status + "): " + String(lastProviderFailure.message).slice(0, 900);
+        return response(res, lastProviderFailure.status >= 400 && lastProviderFailure.status <= 599 ? lastProviderFailure.status : 502, {
+          error: { code: lastProviderFailure.code || "provider_error", message }
+        });
+      }
+      const active = await pool.query(
+        "SELECT COUNT(*)::int AS count FROM public.ero_api_keys WHERE provider='kyrune' AND status='active' AND $1=ANY(model_ids)",
+        [modelId]
+      );
+      const count = Number(active.rows[0]?.count || 0);
+      if (hadQuotaExhaustion || count > 0) {
+        return response(res, 503, { error: { code: "pool_quota_exhausted", message: "Все доступные ключи для этой модели сейчас исчерпали квоту. Пул автоматически попробует их снова после обновления лимитов." } });
+      }
+      return response(res, 503, { error: { code: "pool_empty", message: "Пул ключей для этой модели пока пуст. Добавить ключ можно здесь: https://merekwi.github.io/ero/keys.html" } });
+    }
+    attemptedKeyIds.add(selected.id);
+
+    let upstream;
+    let data;
+    const attemptStartedAt = Date.now();
+    try {
+      upstream = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + selected.apiKey, "Content-Type": "application/json", "Accept": "application/json" },
+        body: JSON.stringify(upstreamPayload),
+        signal: AbortSignal.timeout(90000)
+      });
+      data = await upstream.json().catch(() => ({}));
+    } catch (error) {
+      const networkMessage = "Не удалось связаться с провайдером: " + (error?.name || "network_error");
+      console.error("ERO key pool upstream request failed:", error?.name || "Error");
+      await recordPoolKeyError(selected.id, 502, "provider_connection_error", networkMessage);
+      await recordPoolKeyAttempt(selected.id, modelId, "network_error", 502, "provider_connection_error", Date.now() - attemptStartedAt);
+      lastProviderFailure = { status: 502, code: "provider_connection_error", message: networkMessage };
+      continue;
+    }
+
+    if (upstream.ok) {
+      await pool.query("UPDATE public.ero_api_keys SET last_error=NULL,updated_at=now() WHERE id=$1", [selected.id]);
+      await recordPoolKeyAttempt(selected.id, modelId, "success", upstream.status, null, Date.now() - attemptStartedAt);
+      return response(res, upstream.status, data);
+    }
+
+    const detail = data?.error?.message || (typeof data?.error === "string" ? data.error : "") || data?.message || "Провайдер отклонил запрос.";
+    const providerCode = data?.error?.code || data?.code || "provider_error";
+    if (quotaExhausted(upstream.status, data)) {
+      hadQuotaExhaustion = true;
+      await markPoolKeyExhausted(selected.id, quotaBucketModelId(modelId), quotaRetryAt(upstream), detail);
+      await recordPoolKeyAttempt(selected.id, modelId, "quota_exhausted", upstream.status, providerCode, Date.now() - attemptStartedAt);
+    } else {
+      if (upstream.status === 401) {
+        await markPoolKeyInvalid(selected.id, detail);
+        await recordPoolKeyAttempt(selected.id, modelId, "invalid_key", upstream.status, providerCode, Date.now() - attemptStartedAt);
+      } else {
+        await recordPoolKeyError(selected.id, upstream.status, providerCode, detail);
+        await recordPoolKeyAttempt(selected.id, modelId, "provider_error", upstream.status, providerCode, Date.now() - attemptStartedAt);
+      }
+      lastProviderFailure = { status: upstream.status, code: providerCode, message: detail };
+    }
+
+    // Every non-2xx provider response gets one retry with a different pool key.
+    if (shouldFailoverProviderStatus(upstream.status)) continue;
+  }
 }
+
 async function main(req, res, forcedPath) {
   const path = forcedPath || new URL(req.url, "https://localhost").pathname.replace(/\/+$/, "") || "/";
   cors(req, res);
@@ -784,14 +846,26 @@ async function main(req, res, forcedPath) {
     if (!originAllowed(req)) return response(res,403,{error:{message:"origin_not_allowed"}});
     return publicChat(req,res);
   }
+  if (path === "/api/ero/key-donations" && req.method === "GET") {
+    if (!originAllowed(req)) return response(res,403,{error:{message:"origin_not_allowed"}});
+    const result = await pool.query(
+      "SELECT fingerprint,model_ids,label,status,last_used_at,use_count,last_error,created_at " +
+      "FROM public.ero_api_keys WHERE status <> 'revoked' ORDER BY created_at ASC"
+    );
+    return response(res, 200, { keys: result.rows.map(row => ({
+      fingerprint: row.fingerprint,
+      modelIds: row.model_ids,
+      label: row.label,
+      status: row.status,
+      lastUsedAt: row.last_used_at,
+      useCount: Number(row.use_count || 0),
+      lastError: row.last_error,
+      createdAt: row.created_at
+    })) });
+  }
   if (path === "/api/ero/key-donations" && req.method === "POST") {
     if (!originAllowed(req)) return response(res,403,{error:{message:"origin_not_allowed"}});
-    return response(res, 410, {
-      error: {
-        code: "shared_pool_disabled",
-        message: "Общий пул отключён. Добавь личный API-ключ в настройках ERO."
-      }
-    });
+    return submitKeyDonation(req,res);
   }
   const keyDonationMatch = path.match(/^\/api\/ero\/key-donations\/([A-Za-z0-9_-]{24,100})$/);
   if (keyDonationMatch && req.method === "DELETE") {
