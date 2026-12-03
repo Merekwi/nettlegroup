@@ -266,6 +266,12 @@ function resolveTextModel(modelId) {
   return { id: selectedId, endpoint: config.endpoint, title: config.title };
 }
 
+function quotaBucketModelId(modelId) {
+  // Kyrune Mini has its own daily allowance. On Free, all other model
+  // requests share the same daily allowance across the account's API keys.
+  return modelId === "kyrune-mini-1.0-free" ? modelId : "kyrune-other-models";
+}
+
 function keyPoolEncryptionKey() {
   const secret = process.env.ERO_SESSION_SECRET;
   if (!secret || secret.length < 32) throw new Error("ERO_SESSION_SECRET is not configured");
@@ -325,10 +331,10 @@ async function acquirePoolKey(modelId, excludedKeyIds = []) {
       "SELECT k.id, k.encrypted_key FROM public.ero_api_keys k " +
       "WHERE k.provider='kyrune' AND k.status='active' AND $1 = ANY(k.model_ids) " +
       "AND NOT (k.id = ANY($2::uuid[])) " +
-      "AND NOT EXISTS (SELECT 1 FROM public.ero_api_key_model_state s WHERE s.key_id=k.id AND s.model_id=$1 AND s.exhausted_until > now()) " +
+      "AND NOT EXISTS (SELECT 1 FROM public.ero_api_key_model_state s WHERE s.key_id=k.id AND s.model_id=$3 AND s.exhausted_until > now()) " +
       "ORDER BY k.last_used_at ASC NULLS FIRST, k.created_at ASC LIMIT 1 " +
       "FOR UPDATE OF k",
-      [modelId, excludedKeyIds]
+      [modelId, excludedKeyIds, quotaBucketModelId(modelId)]
     );
     if (!selected.rowCount) {
       await client.query("COMMIT");
@@ -539,7 +545,7 @@ async function publicChat(req, res) {
     const providerCode = data?.error?.code || data?.code || "provider_error";
     if (quotaExhausted(upstream.status, data)) {
       hadQuotaExhaustion = true;
-      await markPoolKeyExhausted(selected.id, modelId, quotaRetryAt(upstream), detail);
+      await markPoolKeyExhausted(selected.id, quotaBucketModelId(modelId), quotaRetryAt(upstream), detail);
     } else {
       if (upstream.status === 401) await markPoolKeyInvalid(selected.id, detail);
       else await recordPoolKeyError(selected.id, upstream.status, providerCode, detail);
@@ -695,5 +701,6 @@ async function main(req, res, forcedPath) {
 module.exports = main;
 module.exports.isPublicPayloadTooLarge = isPublicPayloadTooLarge;
 module.exports.resolveTextModel = resolveTextModel;
+module.exports.quotaBucketModelId = quotaBucketModelId;
 module.exports.shouldFailoverProviderStatus = shouldFailoverProviderStatus;
 module.exports.readSession = readSession;
