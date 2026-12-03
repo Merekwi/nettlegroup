@@ -58,6 +58,8 @@ jobs:
         run: node --test ero-function/auth-session.test.cjs
       - name: Test public chat request size limits
         run: node --test ero-function/public-chat-size.test.cjs
+      - name: Test probabilistic API key routing
+        run: node --test ero-function/key-routing.test.cjs
 
       - name: Install Neon CLI and esbuild
         shell: bash
