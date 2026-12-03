@@ -22,6 +22,7 @@ jobs:
     env:
       NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
       NETTLE_VERIFY_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      # Must match the Nettle API's ERO_SESSION_SECRET, which is sourced from the same secret.
       ERO_SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
       KYRUNE_PUBLIC_API_KEY: ${{ secrets.KYRUNE_PUBLIC_API_KEY }}
     steps:
