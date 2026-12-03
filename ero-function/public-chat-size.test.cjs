@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { isPublicPayloadTooLarge, shouldFailoverProviderStatus } = require("./api-handler.cjs");
+const { isPublicPayloadTooLarge, shouldFailoverProviderStatus, resolveTextModel } = require("./api-handler.cjs");
 
 const system = { role: "system", content: "system" };
 const turn = (index) => ({ role: index % 2 ? "user" : "assistant", content: "message " + index });
@@ -33,4 +33,31 @@ test("failover is enabled for every non-2xx provider response", () => {
   }
   assert.equal(shouldFailoverProviderStatus(200), false);
   assert.equal(shouldFailoverProviderStatus(201), false);
+});
+
+test("defaults old clients to Kyrune Mini", () => {
+  const model = resolveTextModel(undefined);
+  assert.equal(model.id, "kyrune-mini-1.0-free");
+  assert.equal(model.endpoint, "https://kyrune.com/api/v1/chat/completions");
+});
+
+test("resolves every supported text model to the Kyrune chat endpoint", () => {
+  const ids = [
+    "kyrune-mini-1.0-free",
+    "euryale-70b-v2.3",
+    "magnum-v4-70b-se",
+    "glm-5.3",
+    "glm-5.3-flash"
+  ];
+  for (const id of ids) {
+    const model = resolveTextModel(id);
+    assert.ok(model, "model " + id + " should be selectable");
+    assert.equal(model.id, id);
+    assert.equal(model.endpoint, "https://kyrune.com/api/v1/chat/completions");
+  }
+});
+
+test("does not allow vision-only or unknown models in text chat", () => {
+  assert.equal(resolveTextModel("glm-5.3-flash-uncensored"), null);
+  assert.equal(resolveTextModel("some-unlisted-model"), null);
 });
