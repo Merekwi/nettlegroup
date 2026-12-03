@@ -332,11 +332,49 @@ function quotaExhausted(status, data) {
   ].filter(Boolean).join(" ").toLowerCase();
   const explicitQuotaText =
     /(?:insufficient|not enough|out of|exhausted|depleted|no remaining).{0,60}(?:credits?|tokens?|balance|quota)|(?:credits?|tokens?|balance|quota).{0,60}(?:insufficient|not enough|exhausted|depleted|exceeded|reached)|daily.{0,30}(?:quota|limit)|quota.{0,30}(?:exceeded|exhausted|limit)|недостаточно.{0,35}(?:токен|кредит|баланс|квот)|(?:токен|кредит|баланс|квот).{0,35}(?:законч|исчерпан|недостаточ|превышен)/i.test(message);
-  return [402, 403, 429].includes(status) && explicitQuotaText;
+  // Kyrune documents HTTP 403 as the daily request quota being exhausted.
+  // HTTP 401 is reserved for invalid/unauthorized credentials.
+  if (status === 403) return true;
+  return [402, 429].includes(status) && explicitQuotaText;
 }
 function nextUtcReset() {
   const now = new Date();
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 5, 0));
+}
+function classifyProviderFailure(status, data) {
+  const rawDetail = data?.error?.message ||
+    (typeof data?.error === "string" ? data.error : "") ||
+    data?.message || "Провайдер отклонил запрос.";
+  const safeDetail = String(rawDetail).replace(/\\s+/g, " ").slice(0, 900);
+
+  if (status === 403) {
+    return {
+      code: "daily_limit_reached",
+      message: "Дневной лимит запросов для этой модели исчерпан. Обычно он обновляется в 00:00 UTC. Попробуй снова после сброса или выбери модель с доступным лимитом."
+    };
+  }
+  if (status === 429) {
+    return {
+      code: "rate_limit_reached",
+      message: "Слишком много запросов за короткое время. Подожди немного и повтори попытку."
+    };
+  }
+  if (status === 401) {
+    return {
+      code: "invalid_api_key",
+      message: "Провайдер не принял API-ключ. Проверь его в настройках ERO и при необходимости добавь заново."
+    };
+  }
+  if (status === 402 || quotaExhausted(status, data)) {
+    return {
+      code: "provider_quota_exhausted",
+      message: "У API-ключа закончились доступные кредиты или запросы. Проверь лимиты аккаунта провайдера."
+    };
+  }
+  return {
+    code: cleanText(data?.error?.code || data?.code, 80) || "provider_error",
+    message: safeDetail
+  };
 }
 function quotaRetryAt(upstream) {
   const value = upstream.headers.get("retry-after");
@@ -715,17 +753,17 @@ async function publicChat(req, res) {
     return response(res, upstream.status, data);
   }
 
-  const detail = data?.error?.message ||
+  const failure = classifyProviderFailure(upstream.status, data);
+  const rawDetail = data?.error?.message ||
     (typeof data?.error === "string" ? data.error : "") ||
-    data?.message || "Провайдер отклонил запрос.";
-  const providerCode = data?.error?.code || data?.code || "provider_error";
-  const safeDetail = String(detail).slice(0, 900);
+    data?.message || failure.message;
+  const safeDetail = String(rawDetail).replace(/\\s+/g, " ").slice(0, 900);
   await pool.query(
     "UPDATE public.ero_user_api_keys SET last_used_at=now(),last_error=$2,updated_at=now() WHERE user_id=$1 AND provider=$3",
     [user.id, upstream.status + ": " + safeDetail, savedKey.provider]
   );
   return response(res, upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, {
-    error: { code: providerCode, message: safeDetail }
+    error: { code: failure.code, message: failure.message }
   });
 }
 async function main(req, res, forcedPath) {
@@ -890,3 +928,5 @@ module.exports.readSession = readSession;
 module.exports.encryptUserApiKey = encryptUserApiKey;
 module.exports.decryptUserApiKey = decryptUserApiKey;
 module.exports.isValidUserApiKey = isValidUserApiKey;
+module.exports.classifyProviderFailure = classifyProviderFailure;
+module.exports.quotaExhausted = quotaExhausted;
