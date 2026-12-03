@@ -316,7 +316,7 @@ function userApiKeyFingerprint(value) {
   return crypto.createHmac("sha256", userApiKeyEncryptionKey()).update("fingerprint:" + value).digest("hex").slice(0, 20);
 }
 function isValidUserApiKey(value) {
-  return typeof value === "string" && value.length >= 12 && value.length <= 512 && !/[\\r\\n\\s]/.test(value);
+  return typeof value === "string" && value.length >= 12 && value.length <= 512 && !/[\r\n\s]/.test(value);
 }
 function donorTokenHash(value) {
   return crypto.createHash("sha256").update(value).digest("hex");
@@ -655,7 +655,7 @@ async function publicChat(req, res) {
       !part || (part.type !== "text" && part.type !== "image_url") ||
       (part.type === "text" && typeof part.text !== "string") ||
       (part.type === "image_url" && (!part.image_url || typeof part.image_url.url !== "string" ||
-        !/^data:image\\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(part.image_url.url) || part.image_url.url.length > 160000))
+        !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(part.image_url.url) || part.image_url.url.length > 160000))
     )) return response(res, 400, { error: { message: "Не удалось проверить прикреплённое фото." } });
     modelId = "glm-5.3-flash-uncensored";
     endpoint = KEY_PROVIDER_CONFIG.kyrune.models[modelId].endpoint;
