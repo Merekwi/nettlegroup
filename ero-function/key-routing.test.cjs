@@ -9,7 +9,7 @@ const now = Date.now();
 
 test("new keys start with a neutral routing weight", () => {
   const weight = poolKeyRoutingWeight({}, now);
-  assert.equal(weight, 1.1);
+  assert.ok(Math.abs(weight - 1.1) < 1e-12);
 });
 
 test("recent successful history raises a key's chance without making it deterministic", () => {
