@@ -155,3 +155,33 @@ code{background:rgba(183,227,240,.13)!important;color:#d8f5fc!important;border:1
 @keyframes star-glimmer{0%,100%{opacity:.45;transform:scale(.8)}50%{opacity:1;transform:scale(1.15)}}
 @media(max-width:650px){.winter-mark{width:45px;height:45px;font-size:42px}.hero-art{min-height:390px;height:95vw;max-height:520px}.winter-moon{right:17%;top:17%;width:28%}.art-stamp{width:82px;height:82px;right:6%;top:6%}.rule-list section{padding:22px 19px}.account-panel{border-radius:9px!important}}
 @media(prefers-reduced-motion:reduce){.winter-snow{display:none}.winter-reveal{opacity:1;transform:none}}
+
+
+/* OFFICIAL NETTLE GROUP LOGO */
+.brand-mark{
+  width:42px!important;height:42px!important;flex:0 0 42px;
+  padding:0!important;overflow:hidden!important;border-radius:11px!important;
+  border:1px solid rgba(198,239,231,.24)!important;
+  background:#033318!important;
+  box-shadow:0 5px 18px rgba(0,0,0,.24),0 0 20px rgba(70,170,143,.12)!important;
+  display:block!important;
+}
+.brand-mark img{
+  display:block!important;width:100%!important;height:100%!important;
+  object-fit:cover!important;border-radius:inherit!important;
+}
+.footer-brand{
+  display:inline-flex!important;align-items:center!important;gap:11px;
+}
+.footer-logo{
+  display:block;width:34px;height:34px;flex:0 0 34px;
+  object-fit:cover;border-radius:8px;
+  border:1px solid rgba(193,232,224,.22);
+  box-shadow:0 4px 15px rgba(0,0,0,.2);
+}
+.account-footer{align-items:center}
+.account-footer .footer-logo{width:32px;height:32px;flex-basis:32px}
+@media(max-width:650px){
+  .brand-mark{width:36px!important;height:36px!important;flex-basis:36px}
+  .footer-logo{width:28px;height:28px;flex-basis:28px}
+}
