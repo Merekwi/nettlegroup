@@ -2610,6 +2610,55 @@ async function main(req,res,forcedPath) {
     const u=await userFor(req);
     return out(res,200,{authenticated:!!u,user:u?{id:u.id,telegramId:u.telegram_id,username:u.telegram_username,displayName:u.display_name,isAdmin:u.is_admin,email:u.email,avatarUrl:u.avatar_url,googleLinked:!!u.google_sub,telegramLinked:!!u.telegram_id}:null});
   }
+  if (path === "/api/admin/nettlevpn/overview" && req.method === "GET") {
+    if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const admin=await userFor(req);
+    if (!admin) return out(res,401,{error:"authentication_required"});
+    if (!admin.is_admin) return out(res,403,{error:"admin_required"});
+    const [stats,users]=await Promise.all([
+      pool.query(
+        "SELECT COUNT(*)::int AS accounts, "+
+        "COUNT(*) FILTER (WHERE telegram_id IS NOT NULL)::int AS telegram_accounts, "+
+        "COUNT(*) FILTER (WHERE google_sub IS NOT NULL)::int AS google_accounts, "+
+        "COUNT(*) FILTER (WHERE telegram_id IS NOT NULL AND google_sub IS NOT NULL)::int AS linked_accounts, "+
+        "COUNT(*) FILTER (WHERE is_admin)::int AS administrators "+
+        "FROM public.user_profiles"
+      ),
+      pool.query(
+        "SELECT id,telegram_id::text AS telegram_id,telegram_username,display_name,email,is_admin, "+
+        "(google_sub IS NOT NULL) AS google_linked,(telegram_id IS NOT NULL) AS telegram_linked,updated_at "+
+        "FROM public.user_profiles ORDER BY updated_at DESC NULLS LAST,id DESC LIMIT 25"
+      )
+    ]);
+    return out(res,200,{
+      overview:stats.rows[0]||{accounts:0,telegram_accounts:0,google_accounts:0,linked_accounts:0,administrators:0},
+      users:users.rows,
+      infrastructure:{status:"not_configured",message:"VPN-узлы и выдача подключений ещё не настроены."}
+    });
+  }
+  if (path === "/api/admin/nettlevpn/users" && req.method === "GET") {
+    if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const admin=await userFor(req);
+    if (!admin) return out(res,401,{error:"authentication_required"});
+    if (!admin.is_admin) return out(res,403,{error:"admin_required"});
+    const url=new URL(req.url,"https://api.nettlegroup.space");
+    const q=txt(url.searchParams.get("q"),100);
+    const pattern="%"+q.replace(/[\\%_]/g,"\\  if (path === "/api/session" && req.method === "GET") {
+    const u=await userFor(req);
+    return out(res,200,{authenticated:!!u,user:u?{id:u.id,telegramId:u.telegram_id,username:u.telegram_username,displayName:u.display_name,isAdmin:u.is_admin,email:u.email,avatarUrl:u.avatar_url,googleLinked:!!u.google_sub,telegramLinked:!!u.telegram_id}:null});
+  }
+")+"%";
+    const result=await pool.query(
+      "SELECT id,telegram_id::text AS telegram_id,telegram_username,display_name,email,is_admin, "+
+      "(google_sub IS NOT NULL) AS google_linked,(telegram_id IS NOT NULL) AS telegram_linked,updated_at "+
+      "FROM public.user_profiles "+
+      "WHERE $1='' OR display_name ILIKE $2 ESCAPE '\\\\' OR COALESCE(email,'') ILIKE $2 ESCAPE '\\\\' "+
+      "OR COALESCE(telegram_username,'') ILIKE $2 ESCAPE '\\\\' OR COALESCE(telegram_id::text,'')=$3 OR id::text=$3 "+
+      "ORDER BY updated_at DESC NULLS LAST,id DESC LIMIT 50",
+      [q,pattern,q]
+    );
+    return out(res,200,{users:result.rows});
+  }
   if (path === "/api/auth/mobile/code" && req.method === "POST") {
     if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
     const u=await userFor(req);
