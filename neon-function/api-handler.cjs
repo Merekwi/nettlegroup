@@ -16,6 +16,7 @@ const pool = new Pool({
 });
 const GAME_ORIGIN = process.env.PRESIDENTIAL_GAME_ORIGIN || "https://merekwi.github.io";
 const VPN_ORIGIN = process.env.VPN_ORIGIN || "https://vpn.nettlegroup.space";
+const PAGES_ORIGIN = "https://merekwi.github.io";
 const presidentialPool = process.env.PRESIDENTIAL_DATABASE_URL ? new Pool({
   connectionString: process.env.PRESIDENTIAL_DATABASE_URL,
   ssl: { rejectUnauthorized: true },
@@ -31,7 +32,7 @@ function out(res, status, data) {
 }
 function setCors(req, res) {
   const origin = req.headers.origin;
-  const allowed = [process.env.SITE_ORIGIN, GAME_ORIGIN, VPN_ORIGIN].filter(Boolean);
+  const allowed = [process.env.SITE_ORIGIN, GAME_ORIGIN, VPN_ORIGIN, PAGES_ORIGIN].filter(Boolean);
   if (origin && allowed.includes(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
@@ -41,7 +42,7 @@ function setCors(req, res) {
   }
 }
 function sameOrigin(req) {
-  return [process.env.SITE_ORIGIN, VPN_ORIGIN].filter(Boolean).includes(req.headers.origin) &&
+  return [process.env.SITE_ORIGIN, VPN_ORIGIN, PAGES_ORIGIN].filter(Boolean).includes(req.headers.origin) &&
     req.headers.origin.startsWith("https://");
 }
 function readBody(req) {
@@ -142,7 +143,7 @@ function redirectAccount(res,query) {
   res.statusCode=302;res.setHeader("Location",target.toString());res.setHeader("Cache-Control","no-store");res.end();
 }
 function siteNavigationAllowed(req) {
-  const allowed=[process.env.SITE_ORIGIN,VPN_ORIGIN].filter(Boolean);
+  const allowed=[process.env.SITE_ORIGIN,VPN_ORIGIN,PAGES_ORIGIN].filter(Boolean);
   if(!allowed.length)return false;
   if(req.headers.origin)return allowed.includes(req.headers.origin);
   const ref=req.headers.referer||req.headers.referrer;
