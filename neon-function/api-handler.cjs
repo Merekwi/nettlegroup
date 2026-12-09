@@ -2782,7 +2782,12 @@ async function main(req,res,forcedPath) {
       if (decision==="approved") {
         const s=row.service_id ? await c.query("SELECT duration_days FROM public.service_catalog WHERE id=$1",[row.service_id]) : {rows:[]};
         const days=s.rows.length?s.rows[0].duration_days:null;
-        await c.query("INSERT INTO public.service_grants(user_id,service_id,ticket_id,granted_by,starts_at,expires_at,status,note) VALUES($1,$2,$3,$4,now(),CASE WHEN $5::int IS NULL THEN NULL ELSE now()+($5::text||' days')::interval END,'active',$6)",[row.user_id,row.service_id,row.id,u.id,days,"Одобрено по заказу "+row.order_code]);
+        const current=await c.query("SELECT id,expires_at FROM public.service_grants WHERE user_id=$1 AND status='active' AND starts_at<=now() AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at DESC NULLS FIRST,created_at DESC LIMIT 1 FOR UPDATE",[row.user_id]);
+        if (current.rowCount && current.rows[0].expires_at && days!==null) {
+          await c.query("UPDATE public.service_grants SET expires_at=GREATEST(expires_at,now())+($2::text||' days')::interval,ticket_id=$3,note=$4 WHERE id=$1",[current.rows[0].id,days,row.id,"Продлено по заказу "+row.order_code]);
+        } else if (!current.rowCount) {
+          await c.query("INSERT INTO public.service_grants(user_id,service_id,ticket_id,granted_by,starts_at,expires_at,status,note) VALUES($1,$2,$3,$4,now(),CASE WHEN $5::int IS NULL THEN NULL ELSE now()+($5::text||' days')::interval END,'active',$6)",[row.user_id,row.service_id,row.id,u.id,days,"Одобрено по заказу "+row.order_code]);
+        }
       }
       await c.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'payment_ticket',$3,$4::jsonb)",[u.id,"ticket_"+decision,String(row.id),JSON.stringify({orderCode:row.order_code,comment})]);
       await c.query("COMMIT"); return out(res,200,{ticket:result.rows[0]});
@@ -2826,7 +2831,7 @@ async function main(req,res,forcedPath) {
     return out(res,200,{paymentMethod:r.rows[0]});
   }
   if (path === "/api/admin/vpn/devices" && req.method === "GET") {
-    const r=await pool.query("SELECT d.id,d.user_id,d.device_name,d.location_slug,l.country_name,l.city,d.status,d.created_at,d.revoked_at,u.display_name,u.email,u.telegram_id::text,u.telegram_username FROM public.vpn_devices d JOIN public.user_profiles u ON u.id=d.user_id JOIN public.vpn_locations l ON l.slug=d.location_slug ORDER BY d.created_at DESC LIMIT 300");
+    const r=await pool.query("SELECT d.id,d.user_id,d.device_name,d.location_slug,l.country_name,l.city,d.status,CASE WHEN d.status='revoked' THEN 'revoked' WHEN g.status<>'active' OR g.starts_at>now() OR (g.expires_at IS NOT NULL AND g.expires_at<=now()) THEN 'subscription_expired' ELSE 'active' END AS effective_status,d.created_at,d.revoked_at,u.display_name,u.email,u.telegram_id::text,u.telegram_username FROM public.vpn_devices d JOIN public.user_profiles u ON u.id=d.user_id JOIN public.vpn_locations l ON l.slug=d.location_slug JOIN public.service_grants g ON g.id=d.service_grant_id ORDER BY d.created_at DESC LIMIT 300");
     return out(res,200,{devices:r.rows});
   }
   if (path === "/api/admin/vpn/devices/revoke" && req.method === "POST") {
@@ -2837,8 +2842,22 @@ async function main(req,res,forcedPath) {
     await pool.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'vpn_device_revoked','vpn_device',$2,$3::jsonb)",[u.id,String(deviceId),JSON.stringify({targetUserId:r.rows[0].user_id})]);
     return out(res,200,{device:r.rows[0]});
   }
+  if (path === "/api/admin/grants/revoke" && req.method === "POST") {
+    const d=await readBody(req), grantId=Number(d.grantId);
+    if (!Number.isSafeInteger(grantId)||grantId<1) return out(res,400,{error:"grant_id_required"});
+    const c=await pool.connect();
+    try {
+      await c.query("BEGIN");
+      const revoked=await c.query("UPDATE public.service_grants SET status='revoked' WHERE id=$1 AND status='active' RETURNING id,user_id",[grantId]);
+      if (!revoked.rowCount) { await c.query("ROLLBACK"); return out(res,404,{error:"grant_not_found_or_revoked"}); }
+      await c.query("UPDATE public.vpn_devices SET status='revoked',revoked_at=now(),updated_at=now() WHERE user_id=$1 AND status='active'",[revoked.rows[0].user_id]);
+      await c.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'vpn_subscription_revoked','service_grant',$2,$3::jsonb)",[u.id,String(grantId),JSON.stringify({targetUserId:revoked.rows[0].user_id})]);
+      await c.query("COMMIT");
+      return out(res,200,{grant:{id:grantId,status:"revoked"}});
+    } catch(e) { await c.query("ROLLBACK"); throw e; } finally { c.release(); }
+  }
   if (path === "/api/admin/grants" && req.method === "GET") {
-    const r=await pool.query("SELECT g.*,u.telegram_id::text,u.telegram_username,u.display_name,s.title AS service_title FROM public.service_grants g JOIN public.user_profiles u ON u.id=g.user_id LEFT JOIN public.service_catalog s ON s.id=g.service_id ORDER BY g.created_at DESC LIMIT 200");
+    const r=await pool.query("SELECT g.*,u.telegram_id::text,u.telegram_username,u.display_name,u.email,s.title AS service_title,CASE WHEN g.status<>'active' THEN g.status WHEN g.starts_at>now() THEN 'scheduled' WHEN g.expires_at IS NOT NULL AND g.expires_at<=now() THEN 'expired' ELSE 'active' END AS effective_status FROM public.service_grants g JOIN public.user_profiles u ON u.id=g.user_id LEFT JOIN public.service_catalog s ON s.id=g.service_id ORDER BY g.created_at DESC LIMIT 200");
     return out(res,200,{grants:r.rows});
   }
   if (path === "/api/admin/grants" && req.method === "POST") {
