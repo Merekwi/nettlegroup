@@ -275,15 +275,15 @@ jobs:
               const vpnServicesData = await vpnServicesResponse.json();
               if (vpnServicesResponse.status !== 200 ||
                   !vpnServicesData.services?.some((item) => item.slug === "prohod" && item.price_label === "149 ₽")) {
-                throw new Error("NettleVPN demo plan is not available");
+                throw new Error("NettleVPN Personal plan is not available");
               }
               const vpnMethodsResponse = await fetch(customBase + "/api/payment-methods", {
                 headers: { Origin: vpnOrigin, Accept: "application/json" },
               });
               const vpnMethodsData = await vpnMethodsResponse.json();
               if (vpnMethodsResponse.status !== 200 ||
-                  !vpnMethodsData.paymentMethods?.some((item) => item.title === "Демо-оплата (без списания)" && item.payment_details === "DEMO_ONLY")) {
-                throw new Error("NettleVPN demo payment method is not configured");
+                  vpnMethodsData.paymentMethods?.some((item) => item.payment_details === "DEMO_ONLY")) {
+                throw new Error("NettleVPN fake payment method must not be published");
               }
               const vpnDashboardResponse = await fetch(customBase + "/api/vpn/dashboard", {
                 headers: {
@@ -293,13 +293,15 @@ jobs:
               });
               const vpnDashboardData = await vpnDashboardResponse.json();
               if (vpnDashboardResponse.status !== 200 ||
-                  vpnDashboardData.mode !== "demo" ||
+                  vpnDashboardData.mode !== "live" ||
+                  vpnDashboardData.providerConfigured !== false ||
                   vpnDashboardData.connectable !== false ||
                   vpnDashboardData.locations?.length !== 1 ||
                   vpnDashboardData.locations[0].slug !== "nl-amsterdam" ||
                   vpnDashboardData.locations[0].country_code !== "NL" ||
+                  vpnDashboardData.locations[0].is_demo !== false ||
                   vpnDashboardData.locations[0].is_connectable !== false) {
-                throw new Error("NettleVPN demo dashboard must expose one non-connectable Netherlands location");
+                throw new Error("NettleVPN must expose the non-demo Netherlands location as unavailable until Marzban is configured");
               }
               const vpnDashboardAnonymous = await fetch(customBase + "/api/vpn/dashboard", {
                 headers: { Origin: vpnOrigin },
@@ -314,6 +316,20 @@ jobs:
               });
               if (vpnDeviceAnonymous.status !== 401) {
                 throw new Error("NettleVPN device provisioning must require an authenticated account");
+              }
+              const vpnDeviceBeforeProvider = await fetch(customBase + "/api/vpn/devices", {
+                method: "POST",
+                headers: {
+                  Origin: vpnOrigin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({ deviceName: "Smoke device", locationSlug: "nl-amsterdam" }),
+              });
+              const vpnDeviceBeforeProviderData = await vpnDeviceBeforeProvider.json();
+              if (vpnDeviceBeforeProvider.status !== 503 ||
+                  vpnDeviceBeforeProviderData.error !== "vpn_provider_not_configured") {
+                throw new Error("NettleVPN must block key creation until a real VPN provider is configured");
               }
               const vpnDeviceAdminAnonymous = await fetch(customBase + "/api/admin/vpn/devices", {
                 headers: { Origin: vpnOrigin },
@@ -332,9 +348,13 @@ jobs:
                   Number(storeData.products[0].price_kopecks) !== 14900 ||
                   storeData.locations?.length !== 1 ||
                   storeData.locations[0].country_code !== "NL" ||
+                  storeData.locations[0].is_demo !== false ||
                   storeData.locations[0].is_connectable !== false ||
+                  storeData.mode !== "live" ||
+                  storeData.providerConfigured !== false ||
+                  storeData.purchaseEnabled !== false ||
                   storeData.paymentsEnabled !== false) {
-                throw new Error("NettleVPN store must expose one demo Netherlands plan at 149 RUB");
+                throw new Error("NettleVPN store must block sales until a real server is configured");
               }
               const walletResponse = await fetch(customBase + "/api/wallet", {
                 headers: {
@@ -347,7 +367,7 @@ jobs:
                   !Number.isFinite(Number(walletData.balanceKopecks)) ||
                   !Array.isArray(walletData.transactions) ||
                   !Array.isArray(walletData.topups) ||
-                  walletData.topupMode !== "demo") {
+                  walletData.topupMode !== "manual") {
                 throw new Error("NettleVPN wallet API did not return a valid authenticated wallet");
               }
               const invalidTopupResponse = await fetch(customBase + "/api/wallet/topups", {
@@ -363,6 +383,20 @@ jobs:
               if (invalidTopupResponse.status !== 400 ||
                   invalidTopupData.error !== "topup_amount_must_be_100_to_50000") {
                 throw new Error("NettleVPN wallet top-up amount validation failed");
+              }
+              const purchaseWithoutProvider = await fetch(customBase + "/api/store/purchase", {
+                method: "POST",
+                headers: {
+                  Origin: vpnOrigin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({ serviceId: Number(storeData.products[0].id) }),
+              });
+              const purchaseWithoutProviderData = await purchaseWithoutProvider.json();
+              if (purchaseWithoutProvider.status !== 503 ||
+                  purchaseWithoutProviderData.error !== "vpn_provider_not_configured") {
+                throw new Error("NettleVPN must not debit the wallet or create subscriptions without a real VPN provider");
               }
               const invalidPurchaseResponse = await fetch(customBase + "/api/store/purchase", {
                 method: "POST",
@@ -383,6 +417,12 @@ jobs:
               });
               if (anonymousWalletTopups.status !== 401) {
                 throw new Error("NettleVPN wallet top-up administration must reject anonymous requests");
+              }
+              const anonymousPanelSettings = await fetch(customBase + "/api/admin/vpn/panel", {
+                headers: { Origin: vpnOrigin },
+              });
+              if (anonymousPanelSettings.status !== 401) {
+                throw new Error("NettleVPN Marzban settings must reject anonymous requests");
               }
 
               const bogusInitData = new URLSearchParams({
