@@ -212,6 +212,30 @@ jobs:
                 throw new Error("NettleVPN Telegram Mini App preflight failed");
               }
 
+              const vpnSessionPreflight = await fetch(customBase + "/api/session", {
+                method: "OPTIONS",
+                headers: {
+                  Origin: vpnOrigin,
+                  "Access-Control-Request-Method": "GET",
+                },
+              });
+              if (vpnSessionPreflight.status !== 204 ||
+                  vpnSessionPreflight.headers.get("access-control-allow-origin") !== vpnOrigin ||
+                  vpnSessionPreflight.headers.get("access-control-allow-credentials") !== "true") {
+                throw new Error("NettleVPN session preflight failed");
+              }
+              const vpnSessionResponse = await fetch(customBase + "/api/session", {
+                headers: { Origin: vpnOrigin, Accept: "application/json" },
+              });
+              const vpnSessionData = await vpnSessionResponse.json();
+              if (vpnSessionResponse.status !== 200 ||
+                  typeof vpnSessionData.authenticated !== "boolean" ||
+                  vpnSessionResponse.headers.get("access-control-allow-origin") !== vpnOrigin ||
+                  vpnSessionResponse.headers.get("access-control-allow-credentials") !== "true" ||
+                  vpnSessionResponse.headers.get("cache-control") !== "no-store") {
+                throw new Error("NettleVPN browser session request failed");
+              }
+
               const bogusInitData = new URLSearchParams({
                 auth_date: String(Math.floor(Date.now() / 1000)),
                 user: JSON.stringify({ id: 123456, first_name: "Smoke" }),
