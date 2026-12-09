@@ -187,7 +187,10 @@ jobs:
                   : origin + "/" + app + "-login.html";
                 const oauthStart = await fetch(customBase + "/api/auth/google/start?" + params, {
                   redirect: "manual",
-                  headers: { Referer: referer },
+                  headers: {
+                    Origin: app === "nettlevpn" ? "https://vpn.nettlegroup.space" : origin,
+                    Referer: referer,
+                  },
                 });
                 const location = oauthStart.headers.get("location") || "";
                 if (oauthStart.status !== 302 || !location.startsWith("https://accounts.google.com/o/oauth2/v2/auth?")) {
