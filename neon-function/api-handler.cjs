@@ -15,6 +15,7 @@ const pool = new Pool({
   max: 5, idleTimeoutMillis: 10000, connectionTimeoutMillis: 5000
 });
 const GAME_ORIGIN = process.env.PRESIDENTIAL_GAME_ORIGIN || "https://merekwi.github.io";
+const VPN_ORIGIN = process.env.VPN_ORIGIN || "https://vpn.nettlegroup.space";
 const presidentialPool = process.env.PRESIDENTIAL_DATABASE_URL ? new Pool({
   connectionString: process.env.PRESIDENTIAL_DATABASE_URL,
   ssl: { rejectUnauthorized: true },
@@ -30,7 +31,7 @@ function out(res, status, data) {
 }
 function setCors(req, res) {
   const origin = req.headers.origin;
-  const allowed = [process.env.SITE_ORIGIN, GAME_ORIGIN].filter(Boolean);
+  const allowed = [process.env.SITE_ORIGIN, GAME_ORIGIN, VPN_ORIGIN].filter(Boolean);
   if (origin && allowed.includes(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
@@ -40,7 +41,7 @@ function setCors(req, res) {
   }
 }
 function sameOrigin(req) {
-  return !!process.env.SITE_ORIGIN && req.headers.origin === process.env.SITE_ORIGIN &&
+  return [process.env.SITE_ORIGIN, VPN_ORIGIN].filter(Boolean).includes(req.headers.origin) &&
     req.headers.origin.startsWith("https://");
 }
 function readBody(req) {
@@ -70,6 +71,31 @@ function verifyTelegram(data) {
   if (!validHex(data.hash,expected)) return null;
   return { id, username: typeof data.username === "string" ? data.username.slice(0,64) : null,
     name: ((typeof data.first_name === "string" ? data.first_name : "")+" "+(typeof data.last_name === "string" ? data.last_name : "")).trim().slice(0,120) || "Пользователь" };
+}
+
+function verifyTelegramMiniApp(initData) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token || typeof initData !== "string" || initData.length < 1 || initData.length > 16384) return null;
+  try {
+    const params = new URLSearchParams(initData);
+    const hash = params.get("hash") || "";
+    const authDate = Number(params.get("auth_date"));
+    const now = Math.floor(Date.now()/1000);
+    if (!Number.isInteger(authDate) || authDate > now + 30 || now - authDate > 3600) return null;
+    const check = Array.from(params.entries()).filter(([key]) => key !== "hash")
+      .sort(([a],[b]) => a.localeCompare(b))
+      .map(([key,value]) => key + "=" + value).join("\n");
+    const secret = crypto.createHmac("sha256", "WebAppData").update(token).digest();
+    const expected = crypto.createHmac("sha256", secret).update(check).digest("hex");
+    if (!validHex(hash, expected)) return null;
+    const rawUser = params.get("user");
+    if (!rawUser) return null;
+    const user = JSON.parse(rawUser);
+    const id = String(user.id || "");
+    if (!/^\d{1,20}$/.test(id)) return null;
+    const name = [user.first_name, user.last_name].filter(x => typeof x === "string" && x.trim()).join(" ").trim().slice(0,120) || "Пользователь";
+    return {id, username: typeof user.username === "string" ? user.username.slice(0,64) : null, name};
+  } catch (_) { return null; }
 }
 
 const GOOGLE_STATE_COOKIE = "nettle_google_state";
@@ -116,13 +142,21 @@ function redirectAccount(res,query) {
   res.statusCode=302;res.setHeader("Location",target.toString());res.setHeader("Cache-Control","no-store");res.end();
 }
 function siteNavigationAllowed(req) {
-  const expected=process.env.SITE_ORIGIN;if(!expected)return false;
-  if(req.headers.origin)return req.headers.origin===expected;
+  const allowed=[process.env.SITE_ORIGIN,VPN_ORIGIN].filter(Boolean);
+  if(!allowed.length)return false;
+  if(req.headers.origin)return allowed.includes(req.headers.origin);
   const ref=req.headers.referer||req.headers.referrer;
   if(!ref)return true;
-  try{return new URL(ref).origin===expected}catch(_){return false}
+  try{return allowed.includes(new URL(ref).origin)}catch(_){return false}
 }
 function redirectGoogleAppError(res,app,appState,error) {
+  if(app==="nettlevpn") {
+    const target=new URL("/app.html",VPN_ORIGIN);
+    if(appState)target.searchParams.set("state",appState);
+    target.searchParams.set("google_error",error||"google_login_failed");
+    res.statusCode=302;res.setHeader("Location",target.toString());res.setHeader("Cache-Control","no-store");res.end();
+    return;
+  }
   const page={ero:"/ero-login.html",euromix:"/euromix-login.html",presidential:"/presidential-login.html"}[app];
   if(!page)return redirectAccount(res,{google_error:error||"google_login_failed"});
   const target=new URL(page,process.env.SITE_ORIGIN||"https://www.nettlegroup.space");
@@ -134,7 +168,7 @@ function redirectToLocation(res,target) {
   res.statusCode=302;res.setHeader("Location",target);res.setHeader("Cache-Control","no-store");res.end();
 }
 function validGoogleAppState(app,state) {
-  if(!["ero","euromix","presidential"].includes(app))return false;
+  if(!["ero","euromix","presidential","nettlevpn"].includes(app))return false;
   if(app==="presidential")return /^[A-Za-z0-9_-]{40,128}$/.test(state);
   return /^[A-Za-z0-9_-]{24,128}$/.test(state);
 }
@@ -144,6 +178,13 @@ async function completeGoogleAppLogin(res,oauthState,profile) {
   const userId=String(profile.id),telegramId=profile.telegram_id==null?null:String(profile.telegram_id);
   const displayName=profile.display_name||"Пользователь",username=profile.telegram_username||null;
   const now=Math.floor(Date.now()/1000);
+  if(app==="nettlevpn") {
+    const target=new URL("/app.html",VPN_ORIGIN);
+    target.searchParams.set("google","success");
+    if(appState)target.searchParams.set("state",appState);
+    redirectToLocation(res,target.toString());
+    return true;
+  }
   if(app==="ero") {
     const payload={uid:userId,aud:"ero",name:displayName,username:username,iat:now,exp:now+30*24*60*60,nonce:crypto.randomBytes(12).toString("hex")};
     if(telegramId)payload.tg=telegramId;
@@ -1305,7 +1346,7 @@ async function main(req,res,forcedPath) {
   const path = forcedPath || (new URL(req.url,"https://localhost").pathname.replace(/\/+$/,"") || "/");
   setCors(req,res);
   if (req.method === "OPTIONS") {
-    const origins = path.startsWith("/api/presidential/") ? [process.env.SITE_ORIGIN, GAME_ORIGIN] : [process.env.SITE_ORIGIN];
+    const origins = path.startsWith("/api/presidential/") ? [process.env.SITE_ORIGIN, GAME_ORIGIN] : [process.env.SITE_ORIGIN, VPN_ORIGIN];
     if (!req.headers.origin || !origins.includes(req.headers.origin)) return out(res,403,{error:"origin_check_failed"});
     res.statusCode=204; res.setHeader("Allow","GET, POST, PATCH, OPTIONS"); return res.end();
   }
@@ -2523,6 +2564,37 @@ async function main(req,res,forcedPath) {
         [ident.id,ident.username,ident.name,adminId]
       );
       u=r.rows[0];
+    }
+    const token=issue({uid:String(u.id),tg:String(u.telegram_id),exp:Math.floor(Date.now()/1000)+TTL});
+    setAccountSessionCookie(res,token);
+    return out(res,200,{user:{id:u.id,telegramId:u.telegram_id,username:u.telegram_username,displayName:u.display_name,isAdmin:u.is_admin,email:u.email,avatarUrl:u.avatar_url,googleLinked:!!u.google_sub,telegramLinked:!!u.telegram_id}});
+  }
+  if (path === "/api/auth/telegram-miniapp" && req.method === "POST") {
+    if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const data=await readBody(req),ident=verifyTelegramMiniApp(data.initData);
+    if(!ident)return out(res,401,{error:"telegram_miniapp_signature_invalid_or_expired"});
+    const adminId=String(process.env.INITIAL_ADMIN_TELEGRAM_ID||"");
+    if(!/^\d{1,20}$/.test(adminId))throw new Error("INITIAL_ADMIN_TELEGRAM_ID is not configured");
+    const current=await userFor(req);
+    let u;
+    if(current) {
+      if(ident.id===adminId&&!current.is_admin)return out(res,403,{error:"admin_identity_link_requires_admin_session"});
+      const occupied=await pool.query("SELECT id FROM public.user_profiles WHERE telegram_id=$1",[ident.id]);
+      if(occupied.rowCount&&String(occupied.rows[0].id)!==String(current.id))return out(res,409,{error:"telegram_already_linked"});
+      const linked=await pool.query(
+        "UPDATE public.user_profiles SET telegram_id=$1,telegram_username=$2,display_name=COALESCE(NULLIF($3,''),display_name),updated_at=now() WHERE id=$4 AND (telegram_id IS NULL OR telegram_id=$1) RETURNING id,telegram_id::text,telegram_username,display_name,is_admin,google_sub,email,avatar_url",
+        [ident.id,ident.username,ident.name,current.id]
+      );
+      if(!linked.rowCount)return out(res,409,{error:"telegram_already_linked"});
+      u=linked.rows[0];
+    } else {
+      const created=await pool.query(
+        "INSERT INTO public.user_profiles(telegram_id,telegram_username,display_name,is_admin) VALUES($1,$2,$3,$1=$4::bigint) "+
+        "ON CONFLICT(telegram_id) DO UPDATE SET telegram_username=EXCLUDED.telegram_username,display_name=EXCLUDED.display_name,is_admin=public.user_profiles.is_admin OR EXCLUDED.is_admin,updated_at=now() "+
+        "RETURNING id,telegram_id::text,telegram_username,display_name,is_admin,google_sub,email,avatar_url",
+        [ident.id,ident.username,ident.name,adminId]
+      );
+      u=created.rows[0];
     }
     const token=issue({uid:String(u.id),tg:String(u.telegram_id),exp:Math.floor(Date.now()/1000)+TTL});
     setAccountSessionCookie(res,token);
