@@ -2684,6 +2684,13 @@ async function main(req,res,forcedPath) {
     return out(res,200,{accessToken,tokenType:"Bearer",expiresIn:30*24*60*60,user:{id:u.id,telegramId:u.telegram_id,username:u.telegram_username,displayName:u.display_name,isAdmin:u.is_admin}});
   }
 
+  if (path === "/api/store/products" && req.method === "GET") {
+    const [services,locations]=await Promise.all([
+      pool.query("SELECT id,slug,title,description,price_label,price_kopecks,duration_days FROM public.service_catalog WHERE is_active=true AND price_kopecks>0 ORDER BY sort_order,id"),
+      pool.query("SELECT slug,country_code,country_name,city,is_demo,is_connectable FROM public.vpn_locations WHERE is_active=true ORDER BY sort_order,slug")
+    ]);
+    return out(res,200,{products:services.rows,locations:locations.rows,mode:"demo",paymentsEnabled:false});
+  }
   if (path === "/api/services" && req.method === "GET") {
     const r=await pool.query("SELECT id,slug,title,description,price_label,duration_days FROM public.service_catalog WHERE is_active=true ORDER BY sort_order,id");
     return out(res,200,{services:r.rows});
@@ -2694,6 +2701,58 @@ async function main(req,res,forcedPath) {
   }
   const u=await userFor(req);
   if (!u) return out(res,401,{error:"authentication_required"});
+  if (path === "/api/wallet" && req.method === "GET") {
+    await pool.query("INSERT INTO public.wallet_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",[u.id]);
+    const [account,transactions,topups]=await Promise.all([
+      pool.query("SELECT balance_kopecks FROM public.wallet_accounts WHERE user_id=$1",[u.id]),
+      pool.query("SELECT id,amount_kopecks,balance_after_kopecks,transaction_type,description,created_at FROM public.wallet_transactions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20",[u.id]),
+      pool.query("SELECT id,order_code,amount_kopecks,status,admin_comment,created_at FROM public.wallet_topups WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10",[u.id])
+    ]);
+    return out(res,200,{balanceKopecks:account.rows[0]?.balance_kopecks||"0",transactions:transactions.rows,topups:topups.rows,topupMode:"demo"});
+  }
+  if (path === "/api/wallet/topups" && req.method === "POST") {
+    if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),amountRub=Number(d.amountRub);
+    if (!Number.isSafeInteger(amountRub)||amountRub<100||amountRub>50000) return out(res,400,{error:"topup_amount_must_be_100_to_50000"});
+    await pool.query("INSERT INTO public.wallet_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",[u.id]);
+    const code="NW-"+crypto.randomBytes(6).toString("hex").toUpperCase();
+    const r=await pool.query("INSERT INTO public.wallet_topups(order_code,user_id,amount_kopecks,user_comment) VALUES($1,$2,$3,$4) RETURNING id,order_code,amount_kopecks,status,created_at",[code,u.id,amountRub*100,txt(d.comment,500)]);
+    return out(res,201,{topup:r.rows[0],notice:"Создана демо-заявка. Денежные средства не списывались. Баланс изменится только после подтверждения администратором."});
+  }
+  if (path === "/api/store/purchase" && req.method === "POST") {
+    if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),serviceId=Number(d.serviceId);
+    if (!Number.isSafeInteger(serviceId)||serviceId<1) return out(res,400,{error:"service_id_required"});
+    const c=await pool.connect();
+    try {
+      await c.query("BEGIN");
+      const service=await c.query("SELECT id,title,price_kopecks,price_label,duration_days FROM public.service_catalog WHERE id=$1 AND is_active=true AND price_kopecks>0 FOR SHARE",[serviceId]);
+      if (!service.rowCount) { await c.query("ROLLBACK"); return out(res,404,{error:"product_not_found"}); }
+      const product=service.rows[0],price=Number(product.price_kopecks),days=Number(product.duration_days);
+      if (!Number.isSafeInteger(price)||price<1||!Number.isInteger(days)||days<1) { await c.query("ROLLBACK"); return out(res,409,{error:"product_configuration_invalid"}); }
+      await c.query("INSERT INTO public.wallet_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",[u.id]);
+      const wallet=await c.query("SELECT balance_kopecks FROM public.wallet_accounts WHERE user_id=$1 FOR UPDATE",[u.id]);
+      const balance=Number(wallet.rows[0].balance_kopecks);
+      if (balance<price) { await c.query("ROLLBACK"); return out(res,409,{error:"insufficient_balance",balanceKopecks:balance,requiredKopecks:price}); }
+      const current=await c.query("SELECT id,expires_at FROM public.service_grants WHERE user_id=$1 AND status='active' AND starts_at<=now() AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at DESC NULLS FIRST,created_at DESC LIMIT 1 FOR UPDATE",[u.id]);
+      let grant;
+      if (current.rowCount && current.rows[0].expires_at===null) {
+        await c.query("ROLLBACK");
+        return out(res,409,{error:"permanent_subscription_already_active"});
+      } else if (current.rowCount) {
+        const updatedGrant=await c.query("UPDATE public.service_grants SET expires_at=GREATEST(expires_at,now())+($2::text||' days')::interval,service_id=$3,note=$4 WHERE id=$1 RETURNING id,starts_at,expires_at,status",[current.rows[0].id,days,serviceId,"Продлено из магазина за "+product.price_label]);
+        grant=updatedGrant.rows[0];
+      } else {
+        const newGrant=await c.query("INSERT INTO public.service_grants(user_id,service_id,starts_at,expires_at,status,note) VALUES($1,$2,now(),now()+($3::text||' days')::interval,'active',$4) RETURNING id,starts_at,expires_at,status",[u.id,serviceId,days,"Покупка в магазине за "+product.price_label]);
+        grant=newGrant.rows[0];
+      }
+      const updatedWallet=await c.query("UPDATE public.wallet_accounts SET balance_kopecks=balance_kopecks-$2,updated_at=now() WHERE user_id=$1 RETURNING balance_kopecks",[u.id,price]);
+      await c.query("INSERT INTO public.wallet_transactions(user_id,amount_kopecks,balance_after_kopecks,transaction_type,reference_type,reference_id,description) VALUES($1,$2,$3,'purchase','service_grant',$4,$5)",[u.id,-price,updatedWallet.rows[0].balance_kopecks,grant.id,"Покупка подписки "+product.title+" на "+days+" дней"]);
+      await c.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'wallet_product_purchased','service_grant',$2,$3::jsonb)",[u.id,String(grant.id),JSON.stringify({serviceId,priceKopecks:price})]);
+      await c.query("COMMIT");
+      return out(res,200,{purchase:{product:product.title,grant},balanceKopecks:updatedWallet.rows[0].balance_kopecks});
+    } catch(e) { await c.query("ROLLBACK"); throw e; } finally { c.release(); }
+  }
   if (path === "/api/vpn/dashboard" && req.method === "GET") {
     const [locations, grants, devices] = await Promise.all([
       pool.query("SELECT slug,country_code,country_name,city,is_demo,is_connectable FROM public.vpn_locations WHERE is_active=true ORDER BY sort_order,slug"),
@@ -2829,6 +2888,32 @@ async function main(req,res,forcedPath) {
     const r=await pool.query("UPDATE public.payment_methods SET title=COALESCE($1,title),instructions=COALESCE($2,instructions),payment_details=COALESCE($3,payment_details),is_active=COALESCE($4,is_active),sort_order=COALESCE($5,sort_order),updated_at=now() WHERE id=$6 RETURNING *",[d.title==null?null:txt(d.title,160),d.instructions==null?null:txt(d.instructions,3000),d.paymentDetails==null?null:txt(d.paymentDetails,1000),typeof d.isActive==="boolean"?d.isActive:null,Number.isInteger(d.sortOrder)?d.sortOrder:null,methodId]);
     if (!r.rowCount) return out(res,404,{error:"payment_method_not_found"});
     return out(res,200,{paymentMethod:r.rows[0]});
+  }
+  if (path === "/api/admin/wallet/topups" && req.method === "GET") {
+    const r=await pool.query("SELECT t.id,t.order_code,t.amount_kopecks,t.status,t.user_comment,t.admin_comment,t.created_at,u.id AS user_id,u.display_name,u.email,u.telegram_id::text,u.telegram_username FROM public.wallet_topups t JOIN public.user_profiles u ON u.id=t.user_id ORDER BY t.created_at DESC LIMIT 200");
+    return out(res,200,{topups:r.rows});
+  }
+  if (path === "/api/admin/wallet/topup-decision" && req.method === "POST") {
+    const d=await readBody(req),topupId=Number(d.topupId),decision=d.decision,comment=txt(d.comment,1000);
+    if (!Number.isSafeInteger(topupId)||topupId<1) return out(res,400,{error:"topup_id_required"});
+    if (!["approved","rejected"].includes(decision)) return out(res,400,{error:"invalid_decision"});
+    const c=await pool.connect();
+    try {
+      await c.query("BEGIN");
+      const topup=await c.query("SELECT * FROM public.wallet_topups WHERE id=$1 FOR UPDATE",[topupId]);
+      if (!topup.rowCount) { await c.query("ROLLBACK"); return out(res,404,{error:"topup_not_found"}); }
+      const row=topup.rows[0];
+      if (row.status!=="pending") { await c.query("ROLLBACK"); return out(res,409,{error:"topup_not_pending"}); }
+      const result=await c.query("UPDATE public.wallet_topups SET status=$1,admin_comment=$2,reviewed_by=$3,reviewed_at=now(),updated_at=now() WHERE id=$4 RETURNING id,order_code,amount_kopecks,status",[decision,comment,u.id,row.id]);
+      if (decision==="approved") {
+        await c.query("INSERT INTO public.wallet_accounts(user_id,balance_kopecks) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET balance_kopecks=public.wallet_accounts.balance_kopecks+EXCLUDED.balance_kopecks,updated_at=now()",[row.user_id,row.amount_kopecks]);
+        const account=await c.query("SELECT balance_kopecks FROM public.wallet_accounts WHERE user_id=$1",[row.user_id]);
+        await c.query("INSERT INTO public.wallet_transactions(user_id,amount_kopecks,balance_after_kopecks,transaction_type,reference_type,reference_id,description,created_by) VALUES($1,$2,$3,'topup','wallet_topup',$4,$5,$6)",[row.user_id,row.amount_kopecks,account.rows[0].balance_kopecks,row.id,"Демо-пополнение по заявке "+row.order_code,u.id]);
+      }
+      await c.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'wallet_topup',$3,$4::jsonb)",[u.id,"wallet_topup_"+decision,String(row.id),JSON.stringify({orderCode:row.order_code,comment})]);
+      await c.query("COMMIT");
+      return out(res,200,{topup:result.rows[0]});
+    } catch(e) { await c.query("ROLLBACK"); throw e; } finally { c.release(); }
   }
   if (path === "/api/admin/vpn/devices" && req.method === "GET") {
     const r=await pool.query("SELECT d.id,d.user_id,d.device_name,d.location_slug,l.country_name,l.city,d.status,CASE WHEN d.status='revoked' THEN 'revoked' WHEN g.status<>'active' OR g.starts_at>now() OR (g.expires_at IS NOT NULL AND g.expires_at<=now()) THEN 'subscription_expired' ELSE 'active' END AS effective_status,d.created_at,d.revoked_at,u.display_name,u.email,u.telegram_id::text,u.telegram_username FROM public.vpn_devices d JOIN public.user_profiles u ON u.id=d.user_id JOIN public.vpn_locations l ON l.slug=d.location_slug JOIN public.service_grants g ON g.id=d.service_grant_id ORDER BY d.created_at DESC LIMIT 300");
