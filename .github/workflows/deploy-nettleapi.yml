@@ -246,7 +246,33 @@ jobs:
                 throw new Error("NettleVPN admin user directory is not protected from unauthenticated access");
               }
 
-              console.log("API smoke test passed: Verify session, Google OAuth, NettleVPN CORS and Telegram Mini App signature rejection");
+              const pagesOrigin = "https://merekwi.github.io";
+              const pagesPreflight = await fetch(customBase + "/api/session", {
+                method: "OPTIONS",
+                headers: {
+                  Origin: pagesOrigin,
+                  "Access-Control-Request-Method": "GET",
+                  "Access-Control-Request-Headers": "content-type",
+                },
+              });
+              if (pagesPreflight.status !== 204 ||
+                  pagesPreflight.headers.get("access-control-allow-origin") !== pagesOrigin ||
+                  pagesPreflight.headers.get("access-control-allow-credentials") !== "true") {
+                throw new Error("NettleVPN GitHub Pages project origin CORS failed");
+              }
+              const pagesGoogle = await fetch(customBase + "/api/auth/google/start?" + new URLSearchParams({
+                app: "nettlevpn",
+                state: "g".repeat(48),
+              }), {
+                redirect: "manual",
+                headers: { Origin: pagesOrigin, Referer: pagesOrigin + "/nettlevpn/app.html" },
+              });
+              if (pagesGoogle.status !== 302 ||
+                  !(pagesGoogle.headers.get("location") || "").startsWith("https://accounts.google.com/o/oauth2/v2/auth?")) {
+                throw new Error("NettleVPN GitHub Pages Google auth origin was rejected");
+              }
+
+              console.log("API smoke test passed: Verify session, Google OAuth, NettleVPN + GitHub Pages CORS and Telegram Mini App signature rejection");
               process.exit(0);
             } catch (error) {
               lastError = error;
