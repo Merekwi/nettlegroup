@@ -179,11 +179,15 @@ jobs:
                 ["ero", "e".repeat(32)],
                 ["euromix", "u".repeat(64)],
                 ["presidential", "p".repeat(48)],
+                ["nettlevpn", "v".repeat(32)],
               ]) {
                 const params = new URLSearchParams({ app, state: appState });
+                const referer = app === "nettlevpn"
+                  ? "https://vpn.nettlegroup.space/app.html"
+                  : origin + "/" + app + "-login.html";
                 const oauthStart = await fetch(customBase + "/api/auth/google/start?" + params, {
                   redirect: "manual",
-                  headers: { Referer: origin + "/" + app + "-login.html" },
+                  headers: { Referer: referer },
                 });
                 const location = oauthStart.headers.get("location") || "";
                 if (oauthStart.status !== 302 || !location.startsWith("https://accounts.google.com/o/oauth2/v2/auth?")) {
