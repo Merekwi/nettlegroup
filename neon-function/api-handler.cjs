@@ -2694,6 +2694,51 @@ async function main(req,res,forcedPath) {
   }
   const u=await userFor(req);
   if (!u) return out(res,401,{error:"authentication_required"});
+  if (path === "/api/vpn/dashboard" && req.method === "GET") {
+    const [locations, grants, devices] = await Promise.all([
+      pool.query("SELECT slug,country_code,country_name,city,is_demo,is_connectable FROM public.vpn_locations WHERE is_active=true ORDER BY sort_order,slug"),
+      pool.query("SELECT g.id,g.starts_at,g.expires_at,g.status,s.title AS service_title,s.price_label,s.duration_days FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE g.user_id=$1 AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) ORDER BY g.expires_at DESC NULLS FIRST,g.created_at DESC LIMIT 1",[u.id]),
+      pool.query("SELECT d.id,d.device_name,d.location_slug,l.country_name,l.city,d.status,CASE WHEN d.status='active' AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) THEN d.device_key ELSE NULL END AS device_key,CASE WHEN d.status='revoked' THEN 'revoked' WHEN g.status<>'active' OR g.starts_at>now() OR (g.expires_at IS NOT NULL AND g.expires_at<=now()) THEN 'subscription_expired' ELSE 'active' END AS access_status,d.created_at,d.revoked_at FROM public.vpn_devices d JOIN public.vpn_locations l ON l.slug=d.location_slug JOIN public.service_grants g ON g.id=d.service_grant_id WHERE d.user_id=$1 ORDER BY d.created_at DESC LIMIT 20",[u.id])
+    ]);
+    return out(res,200,{
+      mode:"demo",
+      connectable:false,
+      deviceLimit:4,
+      locations:locations.rows,
+      subscription:grants.rows[0]||null,
+      devices:devices.rows
+    });
+  }
+  if (path === "/api/vpn/devices" && req.method === "POST") {
+    if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req);
+    const locationSlug=txt(d.locationSlug||"nl-amsterdam",80);
+    const deviceName=txt(d.deviceName||"Моё устройство",80);
+    if (!/^[a-z0-9-]{2,80}$/.test(locationSlug)||!deviceName) return out(res,400,{error:"invalid_device_fields"});
+    const c=await pool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("SELECT pg_advisory_xact_lock($1::bigint)",[String(u.id)]);
+      const grant=await c.query("SELECT g.id FROM public.service_grants g WHERE g.user_id=$1 AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) ORDER BY g.expires_at DESC NULLS FIRST,g.created_at DESC LIMIT 1 FOR UPDATE",[u.id]);
+      if (!grant.rowCount) { await c.query("ROLLBACK"); return out(res,403,{error:"active_subscription_required"}); }
+      const location=await c.query("SELECT slug,is_connectable FROM public.vpn_locations WHERE slug=$1 AND is_active=true",[locationSlug]);
+      if (!location.rowCount) { await c.query("ROLLBACK"); return out(res,404,{error:"location_not_found"}); }
+      const count=await c.query("SELECT count(*)::int AS active_count FROM public.vpn_devices d JOIN public.service_grants g ON g.id=d.service_grant_id WHERE d.user_id=$1 AND d.status='active' AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now())",[u.id]);
+      if (Number(count.rows[0].active_count)>=4) { await c.query("ROLLBACK"); return out(res,409,{error:"device_limit_reached",deviceLimit:4}); }
+      const deviceKey="DEMO-NL-"+crypto.randomBytes(18).toString("hex").toUpperCase();
+      const created=await c.query("INSERT INTO public.vpn_devices(user_id,service_grant_id,location_slug,device_name,device_key,status) VALUES($1,$2,$3,$4,$5,'active') RETURNING id,device_name,location_slug,device_key,status,created_at",[u.id,grant.rows[0].id,locationSlug,deviceName,deviceKey]);
+      await c.query("COMMIT");
+      return out(res,201,{device:created.rows[0],connectable:false,notice:"Это демонстрационный ключ. Он не является VPN-конфигурацией и не подключается."});
+    } catch(e) { await c.query("ROLLBACK"); throw e; } finally { c.release(); }
+  }
+  if (path === "/api/vpn/devices/revoke" && req.method === "POST") {
+    if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req), deviceId=Number(d.deviceId);
+    if (!Number.isSafeInteger(deviceId)||deviceId<1) return out(res,400,{error:"device_id_required"});
+    const r=await pool.query("UPDATE public.vpn_devices SET status='revoked',revoked_at=now(),updated_at=now() WHERE id=$1 AND user_id=$2 AND status='active' RETURNING id,status,revoked_at",[deviceId,u.id]);
+    if (!r.rowCount) return out(res,404,{error:"device_not_found_or_revoked"});
+    return out(res,200,{device:r.rows[0]});
+  }
   if (path === "/api/tickets" && req.method === "GET") {
     const r=u.is_admin
       ? await pool.query("SELECT t.id,t.order_code,t.amount_label,t.payment_reference,t.user_comment,t.status,t.admin_comment,t.created_at,u.telegram_id::text,u.telegram_username,u.display_name,s.title AS service_title,p.title AS payment_method FROM public.payment_tickets t JOIN public.user_profiles u ON u.id=t.user_id LEFT JOIN public.service_catalog s ON s.id=t.service_id LEFT JOIN public.payment_methods p ON p.id=t.payment_method_id ORDER BY t.created_at DESC LIMIT 200")
@@ -2779,6 +2824,18 @@ async function main(req,res,forcedPath) {
     const r=await pool.query("UPDATE public.payment_methods SET title=COALESCE($1,title),instructions=COALESCE($2,instructions),payment_details=COALESCE($3,payment_details),is_active=COALESCE($4,is_active),sort_order=COALESCE($5,sort_order),updated_at=now() WHERE id=$6 RETURNING *",[d.title==null?null:txt(d.title,160),d.instructions==null?null:txt(d.instructions,3000),d.paymentDetails==null?null:txt(d.paymentDetails,1000),typeof d.isActive==="boolean"?d.isActive:null,Number.isInteger(d.sortOrder)?d.sortOrder:null,methodId]);
     if (!r.rowCount) return out(res,404,{error:"payment_method_not_found"});
     return out(res,200,{paymentMethod:r.rows[0]});
+  }
+  if (path === "/api/admin/vpn/devices" && req.method === "GET") {
+    const r=await pool.query("SELECT d.id,d.user_id,d.device_name,d.location_slug,l.country_name,l.city,d.status,d.created_at,d.revoked_at,u.display_name,u.email,u.telegram_id::text,u.telegram_username FROM public.vpn_devices d JOIN public.user_profiles u ON u.id=d.user_id JOIN public.vpn_locations l ON l.slug=d.location_slug ORDER BY d.created_at DESC LIMIT 300");
+    return out(res,200,{devices:r.rows});
+  }
+  if (path === "/api/admin/vpn/devices/revoke" && req.method === "POST") {
+    const d=await readBody(req), deviceId=Number(d.deviceId);
+    if (!Number.isSafeInteger(deviceId)||deviceId<1) return out(res,400,{error:"device_id_required"});
+    const r=await pool.query("UPDATE public.vpn_devices SET status='revoked',revoked_at=now(),updated_at=now() WHERE id=$1 AND status='active' RETURNING id,user_id,status,revoked_at",[deviceId]);
+    if (!r.rowCount) return out(res,404,{error:"device_not_found_or_revoked"});
+    await pool.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'vpn_device_revoked','vpn_device',$2,$3::jsonb)",[u.id,String(deviceId),JSON.stringify({targetUserId:r.rows[0].user_id})]);
+    return out(res,200,{device:r.rows[0]});
   }
   if (path === "/api/admin/grants" && req.method === "GET") {
     const r=await pool.query("SELECT g.*,u.telegram_id::text,u.telegram_username,u.display_name,s.title AS service_title FROM public.service_grants g JOIN public.user_profiles u ON u.id=g.user_id LEFT JOIN public.service_catalog s ON s.id=g.service_id ORDER BY g.created_at DESC LIMIT 200");
