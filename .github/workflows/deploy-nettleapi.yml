@@ -229,6 +229,23 @@ jobs:
                 throw new Error("NettleVPN Telegram Mini App accepted invalid data or returned incorrect CORS headers");
               }
 
+              const adminOverview = await fetch(customBase + "/api/admin/nettlevpn/overview", {
+                headers: { Origin: vpnOrigin },
+              });
+              const adminOverviewData = await adminOverview.json();
+              if (adminOverview.status !== 401 ||
+                  adminOverviewData.error !== "authentication_required" ||
+                  adminOverview.headers.get("access-control-allow-origin") !== vpnOrigin) {
+                throw new Error("NettleVPN admin overview is not protected from unauthenticated access");
+              }
+              const adminUsers = await fetch(customBase + "/api/admin/nettlevpn/users", {
+                headers: { Origin: vpnOrigin },
+              });
+              const adminUsersData = await adminUsers.json();
+              if (adminUsers.status !== 401 || adminUsersData.error !== "authentication_required") {
+                throw new Error("NettleVPN admin user directory is not protected from unauthenticated access");
+              }
+
               console.log("API smoke test passed: Verify session, Google OAuth, NettleVPN CORS and Telegram Mini App signature rejection");
               process.exit(0);
             } catch (error) {
