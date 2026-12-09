@@ -197,7 +197,39 @@ jobs:
                   throw new Error("Google sign-in start failed for app " + app + ": HTTP " + oauthStart.status);
                 }
               }
-              console.log("API smoke test passed: native/custom domain, session, Google setup and all app OAuth starts");
+              const vpnOrigin = "https://vpn.nettlegroup.space";
+              const vpnPreflight = await fetch(customBase + "/api/auth/telegram-miniapp", {
+                method: "OPTIONS",
+                headers: {
+                  Origin: vpnOrigin,
+                  "Access-Control-Request-Method": "POST",
+                  "Access-Control-Request-Headers": "content-type",
+                },
+              });
+              if (vpnPreflight.status !== 204 ||
+                  vpnPreflight.headers.get("access-control-allow-origin") !== vpnOrigin ||
+                  vpnPreflight.headers.get("access-control-allow-credentials") !== "true") {
+                throw new Error("NettleVPN Telegram Mini App preflight failed");
+              }
+
+              const bogusInitData = new URLSearchParams({
+                auth_date: String(Math.floor(Date.now() / 1000)),
+                user: JSON.stringify({ id: 123456, first_name: "Smoke" }),
+                hash: "0".repeat(64),
+              }).toString();
+              const miniAppReject = await fetch(customBase + "/api/auth/telegram-miniapp", {
+                method: "POST",
+                headers: { Origin: vpnOrigin, "Content-Type": "application/json" },
+                body: JSON.stringify({ initData: bogusInitData }),
+              });
+              const miniAppRejectData = await miniAppReject.json();
+              if (miniAppReject.status !== 401 ||
+                  miniAppRejectData.error !== "telegram_miniapp_signature_invalid_or_expired" ||
+                  miniAppReject.headers.get("access-control-allow-origin") !== vpnOrigin) {
+                throw new Error("NettleVPN Telegram Mini App accepted invalid data or returned incorrect CORS headers");
+              }
+
+              console.log("API smoke test passed: Verify session, Google OAuth, NettleVPN CORS and Telegram Mini App signature rejection");
               process.exit(0);
             } catch (error) {
               lastError = error;
