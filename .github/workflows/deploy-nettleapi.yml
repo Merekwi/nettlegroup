@@ -269,6 +269,59 @@ jobs:
                 throw new Error("NettleVPN bearer session was rejected");
               }
 
+              const vpnServicesResponse = await fetch(customBase + "/api/services", {
+                headers: { Origin: vpnOrigin, Accept: "application/json" },
+              });
+              const vpnServicesData = await vpnServicesResponse.json();
+              if (vpnServicesResponse.status !== 200 ||
+                  !vpnServicesData.services?.some((item) => item.slug === "prohod" && item.price_label === "149 ₽")) {
+                throw new Error("NettleVPN demo plan is not available");
+              }
+              const vpnMethodsResponse = await fetch(customBase + "/api/payment-methods", {
+                headers: { Origin: vpnOrigin, Accept: "application/json" },
+              });
+              const vpnMethodsData = await vpnMethodsResponse.json();
+              if (vpnMethodsResponse.status !== 200 ||
+                  !vpnMethodsData.paymentMethods?.some((item) => item.title === "Демо-оплата (без списания)" && item.payment_details === "DEMO_ONLY")) {
+                throw new Error("NettleVPN demo payment method is not configured");
+              }
+              const vpnDashboardResponse = await fetch(customBase + "/api/vpn/dashboard", {
+                headers: {
+                  Origin: vpnOrigin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                },
+              });
+              const vpnDashboardData = await vpnDashboardResponse.json();
+              if (vpnDashboardResponse.status !== 200 ||
+                  vpnDashboardData.mode !== "demo" ||
+                  vpnDashboardData.connectable !== false ||
+                  vpnDashboardData.locations?.length !== 1 ||
+                  vpnDashboardData.locations[0].slug !== "nl-amsterdam" ||
+                  vpnDashboardData.locations[0].country_code !== "NL" ||
+                  vpnDashboardData.locations[0].is_connectable !== false) {
+                throw new Error("NettleVPN demo dashboard must expose one non-connectable Netherlands location");
+              }
+              const vpnDashboardAnonymous = await fetch(customBase + "/api/vpn/dashboard", {
+                headers: { Origin: vpnOrigin },
+              });
+              if (vpnDashboardAnonymous.status !== 401) {
+                throw new Error("NettleVPN dashboard must require an authenticated account");
+              }
+              const vpnDeviceAnonymous = await fetch(customBase + "/api/vpn/devices", {
+                method: "POST",
+                headers: { Origin: vpnOrigin, "Content-Type": "application/json" },
+                body: JSON.stringify({ deviceName: "Smoke device", locationSlug: "nl-amsterdam" }),
+              });
+              if (vpnDeviceAnonymous.status !== 401) {
+                throw new Error("NettleVPN device provisioning must require an authenticated account");
+              }
+              const vpnDeviceAdminAnonymous = await fetch(customBase + "/api/admin/vpn/devices", {
+                headers: { Origin: vpnOrigin },
+              });
+              if (vpnDeviceAdminAnonymous.status !== 401) {
+                throw new Error("NettleVPN device administration must reject anonymous requests");
+              }
+
               const bogusInitData = new URLSearchParams({
                 auth_date: String(Math.floor(Date.now() / 1000)),
                 user: JSON.stringify({ id: 123456, first_name: "Smoke" }),
