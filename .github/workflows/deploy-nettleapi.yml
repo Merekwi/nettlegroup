@@ -322,6 +322,69 @@ jobs:
                 throw new Error("NettleVPN device administration must reject anonymous requests");
               }
 
+              const storeResponse = await fetch(customBase + "/api/store/products", {
+                headers: { Origin: vpnOrigin, Accept: "application/json" },
+              });
+              const storeData = await storeResponse.json();
+              if (storeResponse.status !== 200 ||
+                  storeData.products?.length !== 1 ||
+                  storeData.products[0].slug !== "prohod" ||
+                  Number(storeData.products[0].price_kopecks) !== 14900 ||
+                  storeData.locations?.length !== 1 ||
+                  storeData.locations[0].country_code !== "NL" ||
+                  storeData.locations[0].is_connectable !== false ||
+                  storeData.paymentsEnabled !== false) {
+                throw new Error("NettleVPN store must expose one demo Netherlands plan at 149 RUB");
+              }
+              const walletResponse = await fetch(customBase + "/api/wallet", {
+                headers: {
+                  Origin: vpnOrigin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                },
+              });
+              const walletData = await walletResponse.json();
+              if (walletResponse.status !== 200 ||
+                  !Number.isFinite(Number(walletData.balanceKopecks)) ||
+                  !Array.isArray(walletData.transactions) ||
+                  !Array.isArray(walletData.topups) ||
+                  walletData.topupMode !== "demo") {
+                throw new Error("NettleVPN wallet API did not return a valid authenticated wallet");
+              }
+              const invalidTopupResponse = await fetch(customBase + "/api/wallet/topups", {
+                method: "POST",
+                headers: {
+                  Origin: vpnOrigin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({ amountRub: 99 }),
+              });
+              const invalidTopupData = await invalidTopupResponse.json();
+              if (invalidTopupResponse.status !== 400 ||
+                  invalidTopupData.error !== "topup_amount_must_be_100_to_50000") {
+                throw new Error("NettleVPN wallet top-up amount validation failed");
+              }
+              const invalidPurchaseResponse = await fetch(customBase + "/api/store/purchase", {
+                method: "POST",
+                headers: {
+                  Origin: vpnOrigin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({ serviceId: 999999 }),
+              });
+              const invalidPurchaseData = await invalidPurchaseResponse.json();
+              if (invalidPurchaseResponse.status !== 404 ||
+                  invalidPurchaseData.error !== "product_not_found") {
+                throw new Error("NettleVPN store accepted an unknown product");
+              }
+              const anonymousWalletTopups = await fetch(customBase + "/api/admin/wallet/topups", {
+                headers: { Origin: vpnOrigin },
+              });
+              if (anonymousWalletTopups.status !== 401) {
+                throw new Error("NettleVPN wallet top-up administration must reject anonymous requests");
+              }
+
               const bogusInitData = new URLSearchParams({
                 auth_date: String(Math.floor(Date.now() / 1000)),
                 user: JSON.stringify({ id: 123456, first_name: "Smoke" }),
