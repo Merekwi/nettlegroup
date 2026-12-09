@@ -180,9 +180,7 @@ async function completeGoogleAppLogin(res,oauthState,profile) {
   const displayName=profile.display_name||"Пользователь",username=profile.telegram_username||null;
   const now=Math.floor(Date.now()/1000);
   if(app==="nettlevpn") {
-    const target=appState.startsWith("gh")
-      ? new URL("/nettlevpn/app.html","https://merekwi.github.io")
-      : new URL("/app.html",VPN_ORIGIN);
+    const target=new URL("/app.html",VPN_ORIGIN);
     target.searchParams.set("google","success");
     if(appState)target.searchParams.set("state",appState);
     redirectToLocation(res,target.toString());
