@@ -334,9 +334,9 @@ function issueEroAppSession(payload) {
 function session(req) {
   if (!process.env.SESSION_SECRET) return null;
   const authorization = String(req.headers.authorization || "");
-  const isBearer = /^Bearer\\s+/i.test(authorization);
+  const isBearer = /^Bearer\s+/i.test(authorization);
   let token = "";
-  if (isBearer) token = authorization.replace(/^Bearer\\s+/i, "").trim();
+  if (isBearer) token = authorization.replace(/^Bearer\s+/i, "").trim();
   else {
     const raw = (req.headers.cookie || "").split(";").map(v=>v.trim()).find(v=>v.startsWith(COOKIE+"="));
     if (!raw) return null;
@@ -352,8 +352,8 @@ function session(req) {
     const userId = p.uid == null ? null : String(p.uid);
     const telegramId = p.tg == null ? null : String(p.tg);
     if (!(p.exp > Math.floor(Date.now()/1000))) return null;
-    if (userId && !/^\\d{1,20}$/.test(userId)) return null;
-    if (telegramId && !/^\\d{1,20}$/.test(telegramId)) return null;
+    if (userId && !/^\d{1,20}$/.test(userId)) return null;
+    if (telegramId && !/^\d{1,20}$/.test(telegramId)) return null;
     if (!userId && !telegramId) return null;
     if (p.aud && (p.aud !== "euromix" || !isBearer)) return null;
     return { userId, telegramId };
@@ -2544,7 +2544,7 @@ async function main(req,res,forcedPath) {
     const data=await readBody(req),ident=verifyTelegram(data);
     if(!ident)return out(res,401,{error:"telegram_signature_invalid_or_expired"});
     const adminId=String(process.env.INITIAL_ADMIN_TELEGRAM_ID||"");
-    if(!/^\\d{1,20}$/.test(adminId))throw new Error("INITIAL_ADMIN_TELEGRAM_ID is not configured");
+    if(!/^\d{1,20}$/.test(adminId))throw new Error("INITIAL_ADMIN_TELEGRAM_ID is not configured");
     const current=await userFor(req);
     let u;
     if(current) {
