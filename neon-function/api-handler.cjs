@@ -550,6 +550,131 @@ async function userFor(req) {
 function txt(v,n) { return typeof v === "string" ? v.trim().slice(0,n) : ""; }
 
 
+function supportBotSecretKey() {
+  const root=process.env.SESSION_SECRET;
+  if(!root||root.length<32)throw new Error("SESSION_SECRET must be at least 32 characters");
+  return crypto.createHash("sha256").update("nettlevpn-support-bot-v1:"+root).digest();
+}
+function encryptSupportBotToken(token) {
+  const iv=crypto.randomBytes(12);
+  const cipher=crypto.createCipheriv("aes-256-gcm",supportBotSecretKey(),iv);
+  cipher.setAAD(Buffer.from("nettlevpn-support-bot-v1"));
+  const encrypted=Buffer.concat([cipher.update(String(token),"utf8"),cipher.final()]);
+  return {ciphertext:encrypted.toString("base64url"),iv:iv.toString("base64url"),tag:cipher.getAuthTag().toString("base64url")};
+}
+function decryptSupportBotToken(row) {
+  const decipher=crypto.createDecipheriv("aes-256-gcm",supportBotSecretKey(),Buffer.from(row.token_iv,"base64url"));
+  decipher.setAAD(Buffer.from("nettlevpn-support-bot-v1"));
+  decipher.setAuthTag(Buffer.from(row.token_tag,"base64url"));
+  return Buffer.concat([decipher.update(Buffer.from(row.token_ciphertext,"base64url")),decipher.final()]).toString("utf8");
+}
+async function loadSupportBotConfig() {
+  const result=await pool.query("SELECT bot_username,token_ciphertext,token_iv,token_tag,webhook_secret_hash,webhook_registered_at FROM public.vpn_support_bot_config WHERE id=1");
+  if(!result.rowCount)return null;
+  const row=result.rows[0];
+  return {username:row.bot_username,token:decryptSupportBotToken(row),webhookSecretHash:row.webhook_secret_hash,webhookRegisteredAt:row.webhook_registered_at};
+}
+async function supportBotRequest(token,method,payload) {
+  const response=await fetch("https://api.telegram.org/bot"+token+"/"+method,{
+    method:"POST",headers:{"Content-Type":"application/json","Accept":"application/json"},
+    body:JSON.stringify(payload||{}),signal:AbortSignal.timeout(12000)
+  });
+  let data={};try{data=await response.json()}catch(_){}
+  if(!response.ok||data.ok!==true)throw new Error("telegram_"+method+"_failed");
+  return data.result;
+}
+async function supportBotSend(token,chatId,message) {
+  return supportBotRequest(token,"sendMessage",{chat_id:String(chatId),text:String(message).slice(0,4000),disable_web_page_preview:true});
+}
+async function processSupportTelegramUpdate(update,config) {
+  const message=update&&update.message;
+  if(!message||!message.chat||message.chat.type!=="private"||!message.from||!message.text)return;
+  const chatId=String(message.chat.id),telegramUserId=String(message.from.id);
+  const text=String(message.text).trim().slice(0,4000);
+  const start=text.match(/^\/start(?:\s+link_([A-Za-z0-9_-]{20,100}))?/);
+  if(start&&start[1]) {
+    const hash=crypto.createHash("sha256").update(start[1]).digest("hex");
+    const link=await pool.query("UPDATE public.vpn_support_telegram_links SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now() RETURNING user_id",[hash]);
+    if(!link.rowCount) {
+      await supportBotSend(config.token,chatId,"Ссылка привязки недействительна или устарела. Создай новую ссылку в разделе «Поддержка» на сайте NettleVPN.");
+      return;
+    }
+    const owner=await pool.query("SELECT user_id FROM public.vpn_support_telegram_chats WHERE telegram_chat_id=$1 OR telegram_user_id=$2 LIMIT 1",[chatId,telegramUserId]);
+    if(owner.rowCount&&String(owner.rows[0].user_id)!==String(link.rows[0].user_id)) {
+      await supportBotSend(config.token,chatId,"Этот Telegram уже привязан к другому аккаунту NettleVPN. Сначала отвяжи его в поддержке.");
+      return;
+    }
+    await pool.query(
+      "INSERT INTO public.vpn_support_telegram_chats(user_id,telegram_chat_id,telegram_user_id,username) VALUES($1,$2,$3,$4) "+
+      "ON CONFLICT(user_id) DO UPDATE SET telegram_chat_id=EXCLUDED.telegram_chat_id,telegram_user_id=EXCLUDED.telegram_user_id,username=EXCLUDED.username,linked_at=now()",
+      [link.rows[0].user_id,chatId,telegramUserId,txt(message.from.username,64)||null]
+    );
+    await supportBotSend(config.token,chatId,"Telegram подключён к NettleVPN. Теперь можешь писать сюда в поддержку. Ответы администрации будут приходить в этот чат, а сама администрация отвечает только на сайте.");
+    return;
+  }
+  if(start) {
+    await supportBotSend(config.token,chatId,"Это бот поддержки NettleVPN. Чтобы подключить чат, открой раздел «Поддержка» на сайте, нажми «Подключить Telegram» и перейди по персональной ссылке.");
+    return;
+  }
+  if(/^\/stop(?:@\w+)?$/i.test(text)) {
+    await pool.query("DELETE FROM public.vpn_support_telegram_chats WHERE telegram_chat_id=$1 AND telegram_user_id=$2",[chatId,telegramUserId]);
+    await supportBotSend(config.token,chatId,"Telegram-уведомления отключены. Обращения на сайте останутся доступны.");
+    return;
+  }
+  if(text.startsWith("/")) {
+    await supportBotSend(config.token,chatId,"Отправь обычное текстовое сообщение, чтобы написать в поддержку. Администрация ответит на сайте, а уведомление придёт сюда.");
+    return;
+  }
+  const linked=await pool.query("SELECT user_id FROM public.vpn_support_telegram_chats WHERE telegram_chat_id=$1 AND telegram_user_id=$2",[chatId,telegramUserId]);
+  if(!linked.rowCount) {
+    await supportBotSend(config.token,chatId,"Сначала подключи Telegram к аккаунту: "+VPN_ORIGIN+"/support.html");
+    return;
+  }
+  const userId=linked.rows[0].user_id;
+  const client=await pool.connect();
+  let ticket;
+  try {
+    await client.query("BEGIN");
+    const current=await client.query("SELECT id,ticket_code FROM public.vpn_support_tickets WHERE user_id=$1 AND status<>'closed' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[userId]);
+    if(current.rowCount) ticket=current.rows[0];
+    else {
+      const code="NS-"+crypto.randomBytes(5).toString("hex").toUpperCase();
+      const created=await client.query("INSERT INTO public.vpn_support_tickets(ticket_code,user_id,subject,status) VALUES($1,$2,$3,'waiting_admin') RETURNING id,ticket_code",[code,userId,"Обращение из Telegram"]);
+      ticket=created.rows[0];
+    }
+    await client.query("INSERT INTO public.vpn_support_messages(ticket_id,sender_role,sender_user_id,source,body) VALUES($1,'user',$2,'telegram',$3)",[ticket.id,userId,text]);
+    await client.query("UPDATE public.vpn_support_tickets SET status='waiting_admin',updated_at=now() WHERE id=$1",[ticket.id]);
+    await client.query("COMMIT");
+  } catch(error) {
+    try{await client.query("ROLLBACK")}catch(_){}
+    throw error;
+  } finally {client.release();}
+  await supportBotSend(config.token,chatId,"Сообщение добавлено в обращение "+ticket.ticket_code+". Ответ администрации придёт сюда.");
+}
+
+async function evaluateVpnPromo(db,userId,serviceId,code,originalPrice,lockRow) {
+  const normalized=txt(code,32).toUpperCase();
+  if(!normalized)return {code:null,discountKopecks:0,priceKopecks:originalPrice};
+  if(!/^[A-Z0-9_-]{3,32}$/.test(normalized))return {error:"promo_code_invalid"};
+  const query="SELECT * FROM public.vpn_promo_codes WHERE code=$1 "+(lockRow?"FOR UPDATE":"");
+  const result=await db.query(query,[normalized]);
+  if(!result.rowCount)return {error:"promo_code_invalid"};
+  const promo=result.rows[0],now=Date.now();
+  if(!promo.is_active||new Date(promo.starts_at).getTime()>now||(promo.ends_at&&new Date(promo.ends_at).getTime()<=now))return {error:"promo_code_unavailable"};
+  if(promo.service_id!=null&&Number(promo.service_id)!==Number(serviceId))return {error:"promo_code_not_applicable"};
+  if(originalPrice<Number(promo.min_order_kopecks||0))return {error:"promo_minimum_order"};
+  if(promo.max_redemptions!=null&&Number(promo.redeemed_count)>=Number(promo.max_redemptions))return {error:"promo_code_exhausted"};
+  const used=await db.query("SELECT count(*)::int AS uses FROM public.vpn_promo_redemptions WHERE promo_id=$1 AND user_id=$2",[promo.id,userId]);
+  if(Number(used.rows[0]?.uses||0)>=Number(promo.max_redemptions_per_user||1))return {error:"promo_already_used"};
+  const rawDiscount=promo.discount_type==="percent"
+    ? Math.round(originalPrice*Number(promo.discount_value)/100)
+    : Number(promo.discount_value);
+  const discount=Math.min(Math.max(0,originalPrice-100),Math.max(0,rawDiscount));
+  if(discount<=0)return {error:"promo_discount_unavailable"};
+  return {promo,code:normalized,discountKopecks:discount,priceKopecks:originalPrice-discount};
+}
+
+
 async function handleMilitaryAction(input, gameUser) {
   const action = txt(input.action, 40);
   const client = await presidentialPool.connect();
@@ -3064,6 +3189,14 @@ async function main(req,res,forcedPath) {
       paymentsEnabled:false
     });
   }
+  if (path === "/api/telegram/support/webhook" && req.method === "POST") {
+    const config=await loadSupportBotConfig();
+    const supplied=String(req.headers["x-telegram-bot-api-secret-token"]||"");
+    const suppliedHash=crypto.createHash("sha256").update(supplied).digest("hex");
+    if(!config||!supplied||!validHex(suppliedHash,config.webhookSecretHash))return out(res,403,{error:"telegram_webhook_forbidden"});
+    await processSupportTelegramUpdate(await readBody(req),config);
+    return out(res,200,{ok:true});
+  }
   if (path === "/api/services" && req.method === "GET") {
     const r=await pool.query("SELECT id,slug,title,description,price_label,duration_days FROM public.service_catalog WHERE is_active=true ORDER BY sort_order,id");
     return out(res,200,{services:r.rows});
@@ -3075,6 +3208,80 @@ async function main(req,res,forcedPath) {
   const u=await userFor(req);
   if (!u) return out(res,401,{error:"authentication_required"});
   if (path.startsWith("/api/admin/") && !u.is_admin) return out(res,403,{error:"admin_required"});
+  if(path==="/api/store/promo/validate"&&req.method==="POST") {
+    if(!sameOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),serviceId=Number(d.serviceId),deviceCount=Number(d.deviceCount),months=Number(d.months);
+    if(!Number.isSafeInteger(serviceId)||serviceId<1||!Number.isInteger(deviceCount)||deviceCount<4||deviceCount>100||![1,3,6,12].includes(months))
+      return out(res,400,{error:"invalid_promo_order"});
+    const service=await pool.query("SELECT id,price_kopecks FROM public.service_catalog WHERE id=$1 AND is_active=true AND price_kopecks>0",[serviceId]);
+    if(!service.rowCount)return out(res,404,{error:"product_not_found"});
+    const pricing=subscriptionPricing(Number(service.rows[0].price_kopecks),deviceCount,months);
+    if(!pricing)return out(res,400,{error:"invalid_promo_order"});
+    const result=await evaluateVpnPromo(pool,u.id,serviceId,d.code,pricing.priceKopecks,false);
+    if(result.error)return out(res,400,{error:result.error});
+    return out(res,200,{promoCode:result.code,discountKopecks:result.discountKopecks,originalPriceKopecks:pricing.priceKopecks,priceKopecks:result.priceKopecks});
+  }
+  if(path==="/api/support/status"&&req.method==="GET") {
+    const [config,linked]=await Promise.all([
+      pool.query("SELECT bot_username FROM public.vpn_support_bot_config WHERE id=1"),
+      pool.query("SELECT username,linked_at FROM public.vpn_support_telegram_chats WHERE user_id=$1",[u.id])
+    ]);
+    return out(res,200,{telegramBotUsername:config.rows[0]?.bot_username||null,telegramLinked:!!linked.rowCount,telegramUsername:linked.rows[0]?.username||null});
+  }
+  if(path==="/api/support/telegram-link"&&req.method==="POST") {
+    if(!sameOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const config=await pool.query("SELECT bot_username FROM public.vpn_support_bot_config WHERE id=1");
+    if(!config.rowCount)return out(res,503,{error:"support_telegram_not_configured"});
+    const token=crypto.randomBytes(24).toString("base64url"),hash=crypto.createHash("sha256").update(token).digest("hex");
+    await pool.query("DELETE FROM public.vpn_support_telegram_links WHERE expires_at<now() OR used_at IS NOT NULL");
+    await pool.query("INSERT INTO public.vpn_support_telegram_links(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '15 minutes')",[hash,u.id]);
+    return out(res,200,{url:"https://t.me/"+config.rows[0].bot_username+"?start=link_"+token,expiresIn:900});
+  }
+  if(path==="/api/support/tickets"&&req.method==="GET") {
+    const tickets=await pool.query(
+      "SELECT t.id,t.ticket_code,t.subject,t.status,t.created_at,t.updated_at, "+
+      "(SELECT m.body FROM public.vpn_support_messages m WHERE m.ticket_id=t.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_message "+
+      "FROM public.vpn_support_tickets t WHERE t.user_id=$1 ORDER BY t.updated_at DESC LIMIT 50",[u.id]);
+    return out(res,200,{tickets:tickets.rows});
+  }
+  if(path==="/api/support/messages"&&req.method==="GET") {
+    const url=new URL(req.url,"https://api.nettlegroup.space"),ticketId=Number(url.searchParams.get("ticketId"));
+    if(!Number.isSafeInteger(ticketId)||ticketId<1)return out(res,400,{error:"ticket_id_required"});
+    const owner=await pool.query("SELECT id FROM public.vpn_support_tickets WHERE id=$1 AND user_id=$2",[ticketId,u.id]);
+    if(!owner.rowCount)return out(res,404,{error:"support_ticket_not_found"});
+    const messages=await pool.query("SELECT id,sender_role,source,body,created_at FROM public.vpn_support_messages WHERE ticket_id=$1 ORDER BY created_at,id",[ticketId]);
+    return out(res,200,{messages:messages.rows});
+  }
+  if(path==="/api/support/messages"&&req.method==="POST") {
+    if(!sameOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),body=txt(d.body,4000),ticketId=d.ticketId==null?null:Number(d.ticketId);
+    if(!body)return out(res,400,{error:"support_message_required"});
+    const client=await pool.connect();
+    try {
+      await client.query("BEGIN");
+      let ticket;
+      if(ticketId!=null) {
+        if(!Number.isSafeInteger(ticketId)||ticketId<1){await client.query("ROLLBACK");return out(res,400,{error:"ticket_id_invalid"});}
+        const current=await client.query("SELECT id,ticket_code,status FROM public.vpn_support_tickets WHERE id=$1 AND user_id=$2 FOR UPDATE",[ticketId,u.id]);
+        if(!current.rowCount){await client.query("ROLLBACK");return out(res,404,{error:"support_ticket_not_found"});}
+        if(current.rows[0].status==="closed"){await client.query("ROLLBACK");return out(res,409,{error:"support_ticket_closed"});}
+        ticket=current.rows[0];
+      } else {
+        const subject=txt(d.subject,160);
+        if(!subject)return out(res,400,{error:"support_subject_required"});
+        const code="NS-"+crypto.randomBytes(5).toString("hex").toUpperCase();
+        const created=await client.query("INSERT INTO public.vpn_support_tickets(ticket_code,user_id,subject,status) VALUES($1,$2,$3,'waiting_admin') RETURNING id,ticket_code,status",[code,u.id,subject]);
+        ticket=created.rows[0];
+      }
+      await client.query("INSERT INTO public.vpn_support_messages(ticket_id,sender_role,sender_user_id,source,body) VALUES($1,'user',$2,'web',$3)",[ticket.id,u.id,body]);
+      await client.query("UPDATE public.vpn_support_tickets SET status='waiting_admin',updated_at=now() WHERE id=$1",[ticket.id]);
+      await client.query("COMMIT");
+      return out(res,201,{ticket:{id:ticket.id,ticket_code:ticket.ticket_code,status:"waiting_admin"}});
+    } catch(error) {
+      try{await client.query("ROLLBACK")}catch(_){}
+      throw error;
+    } finally {client.release();}
+  }
   if (path === "/api/wallet" && req.method === "GET") {
     await pool.query("INSERT INTO public.wallet_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",[u.id]);
     const [account,transactions,topups]=await Promise.all([
@@ -3125,7 +3332,18 @@ async function main(req,res,forcedPath) {
         await c.query("ROLLBACK"); transactionStarted=false;
         return out(res,409,{error:"product_configuration_invalid"});
       }
-      const price=pricing.priceKopecks;
+      const originalPrice=pricing.priceKopecks;
+      let promo=null,discountKopecks=0;
+      const promoCode=txt(d.promoCode,32).toUpperCase();
+      if(promoCode) {
+        promo=await evaluateVpnPromo(c,u.id,serviceId,promoCode,originalPrice,true);
+        if(promo.error) {
+          await c.query("ROLLBACK"); transactionStarted=false;
+          return out(res,400,{error:promo.error});
+        }
+        discountKopecks=promo.discountKopecks;
+      }
+      const price=originalPrice-discountKopecks;
       const priceLabel=new Intl.NumberFormat("ru-RU",{minimumFractionDigits:0,maximumFractionDigits:0}).format(price/100)+" ₽";
       panelConfig=await loadVpnPanelConfig();
       if (!panelConfig) { await c.query("ROLLBACK"); transactionStarted=false; return out(res,503,{error:"vpn_provider_not_configured"}); }
@@ -3215,9 +3433,16 @@ async function main(req,res,forcedPath) {
         [u.id,price]
       );
       const purchaseOrder=await c.query(
-        "INSERT INTO public.vpn_purchase_orders(user_id,service_grant_id,service_id,device_count,term_months,price_kopecks) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
-        [u.id,grant.id,serviceId,deviceCount,months,price]
+        "INSERT INTO public.vpn_purchase_orders(user_id,service_grant_id,service_id,device_count,term_months,price_kopecks,promo_id,discount_kopecks) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+        [u.id,grant.id,serviceId,deviceCount,months,price,promo?.promo?.id||null,discountKopecks]
       );
+      if(promo?.promo) {
+        await c.query(
+          "INSERT INTO public.vpn_promo_redemptions(promo_id,user_id,purchase_order_id,service_grant_id,original_price_kopecks,discount_kopecks) VALUES($1,$2,$3,$4,$5,$6)",
+          [promo.promo.id,u.id,purchaseOrder.rows[0].id,grant.id,originalPrice,discountKopecks]
+        );
+        await c.query("UPDATE public.vpn_promo_codes SET redeemed_count=redeemed_count+1,updated_at=now() WHERE id=$1",[promo.promo.id]);
+      }
       await c.query(
         "INSERT INTO public.wallet_transactions(user_id,amount_kopecks,balance_after_kopecks,transaction_type,reference_type,reference_id,description) VALUES($1,$2,$3,'purchase','vpn_purchase',$4,$5)",
         [u.id,-price,updatedWallet.rows[0].balance_kopecks,purchaseOrder.rows[0].id,"Personal · "+deviceCount+" устройств · "+months+" мес."]
@@ -3228,12 +3453,12 @@ async function main(req,res,forcedPath) {
       );
       await c.query(
         "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'wallet_product_purchased','service_grant',$2,$3::jsonb)",
-        [u.id,String(grant.id),JSON.stringify({purchaseOrderId:purchaseOrder.rows[0].id,serviceId,priceKopecks:price,monthlyBasePriceKopecks:monthlyBasePrice,deviceCount,months,deviceCoefficient:pricing.deviceCoefficient,termCoefficient:pricing.termCoefficient,provider:"marzban",oneSharedCredential:true})]
+        [u.id,String(grant.id),JSON.stringify({purchaseOrderId:purchaseOrder.rows[0].id,serviceId,priceKopecks:price,monthlyBasePriceKopecks:monthlyBasePrice,deviceCount,months,deviceCoefficient:pricing.deviceCoefficient,termCoefficient:pricing.termCoefficient,provider:"marzban",oneSharedCredential:true,promoCode:promo?.code||null,discountKopecks})]
       );
       await c.query("COMMIT");
       transactionStarted=false;
       return out(res,200,{
-        purchase:{id:purchaseOrder.rows[0].id,product:product.title,grant,deviceCount,months,priceKopecks:price,monthlyPriceKopecks:pricing.monthlyPriceKopecks,deviceCoefficient:pricing.deviceCoefficient,termCoefficient:pricing.termCoefficient},
+        purchase:{id:purchaseOrder.rows[0].id,product:product.title,grant,deviceCount,months,priceKopecks:price,originalPriceKopecks:originalPrice,discountKopecks,promoCode:promo?.code||null,monthlyPriceKopecks:pricing.monthlyPriceKopecks,deviceCoefficient:pricing.deviceCoefficient,termCoefficient:pricing.termCoefficient},
         config:{subscriptionUrl:subscriptionUrlForGrant(grant.id),format:"happ_subscription",deviceLimit:deviceCount},
         balanceKopecks:updatedWallet.rows[0].balance_kopecks
       });
@@ -3359,6 +3584,126 @@ async function main(req,res,forcedPath) {
   }
   if (!u.is_admin) return out(res,403,{error:"admin_required"});
   if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+  if(path==="/api/admin/promocodes"&&req.method==="GET") {
+    const rows=await pool.query(
+      "SELECT p.id,p.code,p.discount_type,p.discount_value,p.max_redemptions,p.max_redemptions_per_user,p.redeemed_count,p.min_order_kopecks,p.service_id,p.starts_at,p.ends_at,p.is_active,p.created_at,s.title AS service_title "+
+      "FROM public.vpn_promo_codes p LEFT JOIN public.service_catalog s ON s.id=p.service_id ORDER BY p.created_at DESC LIMIT 200");
+    return out(res,200,{promocodes:rows.rows});
+  }
+  if(path==="/api/admin/promocodes"&&req.method==="POST") {
+    const d=await readBody(req);
+    let code=txt(d.code,32).toUpperCase().replace(/\\s+/g,"");
+    if(!code)code="NETTLE"+crypto.randomBytes(3).toString("hex").toUpperCase();
+    const type=d.discountType==="fixed"?"fixed":"percent",value=Number(d.discountValue);
+    const maxUses=d.maxRedemptions==null||d.maxRedemptions===""?null:Number(d.maxRedemptions);
+    const perUser=d.maxPerUser==null||d.maxPerUser===""?1:Number(d.maxPerUser);
+    const minRub=d.minOrderRub==null||d.minOrderRub===""?0:Number(d.minOrderRub);
+    const serviceId=d.serviceId==null||d.serviceId===""?null:Number(d.serviceId);
+    const starts=d.startsAt?new Date(d.startsAt):new Date();
+    const ends=d.endsAt?new Date(d.endsAt):null;
+    if(!/^[A-Z0-9_-]{3,32}$/.test(code)||!Number.isSafeInteger(value)||value<1||
+      (type==="percent"&&value>90)||(type==="fixed"&&value>1000000)||
+      (maxUses!==null&&(!Number.isInteger(maxUses)||maxUses<1||maxUses>1000000))||
+      !Number.isInteger(perUser)||perUser<1||perUser>100||
+      !Number.isFinite(minRub)||minRub<0||minRub>1000000||
+      (serviceId!==null&&(!Number.isSafeInteger(serviceId)||serviceId<1))||
+      Number.isNaN(starts.getTime())||(ends&&Number.isNaN(ends.getTime()))||(ends&&ends<=starts))
+      return out(res,400,{error:"promo_fields_invalid"});
+    if(serviceId!==null) {
+      const service=await pool.query("SELECT id FROM public.service_catalog WHERE id=$1",[serviceId]);
+      if(!service.rowCount)return out(res,400,{error:"promo_service_not_found"});
+    }
+    const discountValue=type==="fixed"?value*100:value;
+    const created=await pool.query(
+      "INSERT INTO public.vpn_promo_codes(code,discount_type,discount_value,max_redemptions,max_redemptions_per_user,min_order_kopecks,service_id,starts_at,ends_at,created_by) "+
+      "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id,code,discount_type,discount_value,max_redemptions,max_redemptions_per_user,redeemed_count,min_order_kopecks,service_id,starts_at,ends_at,is_active,created_at",
+      [code,type,discountValue,maxUses,perUser,Math.round(minRub*100),serviceId,starts.toISOString(),ends?ends.toISOString():null,u.id]);
+    await pool.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'vpn_promo_created','vpn_promo_code',$2,$3::jsonb)",[u.id,String(created.rows[0].id),JSON.stringify({code,type,value})]);
+    return out(res,201,{promocode:created.rows[0]});
+  }
+  if(path==="/api/admin/promocodes/update"&&req.method==="POST") {
+    const d=await readBody(req),id=Number(d.id);
+    if(!Number.isSafeInteger(id)||id<1||typeof d.isActive!=="boolean")return out(res,400,{error:"promo_update_invalid"});
+    const result=await pool.query("UPDATE public.vpn_promo_codes SET is_active=$1,updated_at=now() WHERE id=$2 RETURNING id,code,is_active",[d.isActive,id]);
+    if(!result.rowCount)return out(res,404,{error:"promo_not_found"});
+    return out(res,200,{promocode:result.rows[0]});
+  }
+  if(path==="/api/admin/support/tickets"&&req.method==="GET") {
+    const rows=await pool.query(
+      "SELECT t.id,t.ticket_code,t.subject,t.status,t.created_at,t.updated_at,u.id AS user_id,u.display_name,u.email,u.telegram_username, "+
+      "(SELECT m.body FROM public.vpn_support_messages m WHERE m.ticket_id=t.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_message "+
+      "FROM public.vpn_support_tickets t JOIN public.user_profiles u ON u.id=t.user_id ORDER BY CASE t.status WHEN 'waiting_admin' THEN 0 WHEN 'open' THEN 1 WHEN 'waiting_user' THEN 2 ELSE 3 END,t.updated_at DESC LIMIT 200");
+    return out(res,200,{tickets:rows.rows});
+  }
+  if(path==="/api/admin/support/messages"&&req.method==="GET") {
+    const url=new URL(req.url,"https://api.nettlegroup.space"),ticketId=Number(url.searchParams.get("ticketId"));
+    if(!Number.isSafeInteger(ticketId)||ticketId<1)return out(res,400,{error:"ticket_id_required"});
+    const messages=await pool.query("SELECT id,sender_role,source,body,created_at FROM public.vpn_support_messages WHERE ticket_id=$1 ORDER BY created_at,id",[ticketId]);
+    return out(res,200,{messages:messages.rows});
+  }
+  if(path==="/api/admin/support/reply"&&req.method==="POST") {
+    const d=await readBody(req),ticketId=Number(d.ticketId),body=txt(d.body,4000);
+    if(!Number.isSafeInteger(ticketId)||ticketId<1||!body)return out(res,400,{error:"support_reply_invalid"});
+    const client=await pool.connect();
+    let ticket;
+    try {
+      await client.query("BEGIN");
+      const current=await client.query("SELECT id,ticket_code,user_id,status FROM public.vpn_support_tickets WHERE id=$1 FOR UPDATE",[ticketId]);
+      if(!current.rowCount){await client.query("ROLLBACK");return out(res,404,{error:"support_ticket_not_found"});}
+      if(current.rows[0].status==="closed"){await client.query("ROLLBACK");return out(res,409,{error:"support_ticket_closed"});}
+      ticket=current.rows[0];
+      await client.query("INSERT INTO public.vpn_support_messages(ticket_id,sender_role,sender_user_id,source,body) VALUES($1,'admin',$2,'web',$3)",[ticketId,u.id,body]);
+      await client.query("UPDATE public.vpn_support_tickets SET status='waiting_user',updated_at=now() WHERE id=$1",[ticketId]);
+      await client.query("COMMIT");
+    } catch(error) {
+      try{await client.query("ROLLBACK")}catch(_){}
+      throw error;
+    } finally {client.release();}
+    let telegramNotified=false;
+    try {
+      const config=await loadSupportBotConfig();
+      const chat=await pool.query("SELECT telegram_chat_id FROM public.vpn_support_telegram_chats WHERE user_id=$1",[ticket.user_id]);
+      if(config&&chat.rowCount) {
+        await supportBotSend(config.token,chat.rows[0].telegram_chat_id,"Ответ поддержки по обращению "+ticket.ticket_code+":\n\n"+body+"\n\nОтветить можно в этом чате или на сайте "+VPN_ORIGIN+"/support.html");
+        telegramNotified=true;
+      }
+    } catch(error) { console.error("NettleVPN support Telegram notification failed:",error.message); }
+    return out(res,200,{ok:true,telegramNotified,ticketCode:ticket.ticket_code});
+  }
+  if(path==="/api/admin/support/close"&&req.method==="POST") {
+    const d=await readBody(req),ticketId=Number(d.ticketId);
+    if(!Number.isSafeInteger(ticketId)||ticketId<1)return out(res,400,{error:"ticket_id_required"});
+    const result=await pool.query("UPDATE public.vpn_support_tickets SET status='closed',updated_at=now() WHERE id=$1 RETURNING id,ticket_code,status",[ticketId]);
+    if(!result.rowCount)return out(res,404,{error:"support_ticket_not_found"});
+    return out(res,200,{ticket:result.rows[0]});
+  }
+  if(path==="/api/admin/support/bot"&&req.method==="GET") {
+    const result=await pool.query("SELECT bot_username,webhook_registered_at FROM public.vpn_support_bot_config WHERE id=1");
+    return out(res,200,{configured:!!result.rowCount,username:result.rows[0]?.bot_username||"",webhookRegisteredAt:result.rows[0]?.webhook_registered_at||null});
+  }
+  if(path==="/api/admin/support/bot"&&req.method==="POST") {
+    const d=await readBody(req),token=txt(d.botToken,200),username=txt(d.botUsername,64).replace(/^@/,"");
+    if(!/^\\d{5,20}:[A-Za-z0-9_-]{20,}$/.test(token)||!/^ [A-Za-z0-9_]{5,32}$/.test(" "+username))
+      return out(res,400,{error:"support_bot_credentials_invalid"});
+    const webhookSecret=crypto.randomBytes(32).toString("base64url");
+    let me;
+    try {
+      me=await supportBotRequest(token,"getMe",{});
+      if(me.username&&me.username.toLowerCase()!==username.toLowerCase())return out(res,400,{error:"support_bot_username_mismatch"});
+      await supportBotRequest(token,"setWebhook",{
+        url:"https://api.nettlegroup.space/api/telegram/support/webhook",
+        secret_token:webhookSecret,
+        allowed_updates:["message"],
+        drop_pending_updates:false
+      });
+    } catch(error) {return out(res,502,{error:"support_bot_connection_failed"});}
+    const encrypted=encryptSupportBotToken(token),hash=crypto.createHash("sha256").update(webhookSecret).digest("hex");
+    await pool.query(
+      "INSERT INTO public.vpn_support_bot_config(id,bot_username,token_ciphertext,token_iv,token_tag,webhook_secret_hash,webhook_registered_at,updated_by,updated_at) VALUES(1,$1,$2,$3,$4,$5,now(),$6,now()) "+
+      "ON CONFLICT(id) DO UPDATE SET bot_username=EXCLUDED.bot_username,token_ciphertext=EXCLUDED.token_ciphertext,token_iv=EXCLUDED.token_iv,token_tag=EXCLUDED.token_tag,webhook_secret_hash=EXCLUDED.webhook_secret_hash,webhook_registered_at=now(),updated_by=EXCLUDED.updated_by,updated_at=now()",
+      [username,encrypted.ciphertext,encrypted.iv,encrypted.tag,hash,u.id]);
+    return out(res,200,{configured:true,username,webhookRegistered:true});
+  }
   if (path === "/api/admin/ticket-decision" && req.method === "POST") {
     const d=await readBody(req), decision=d.decision, comment=txt(d.comment,1000), ticketId=Number(d.ticketId);
     if (!Number.isSafeInteger(ticketId)||ticketId<1) return out(res,400,{error:"ticket_id_required"});
