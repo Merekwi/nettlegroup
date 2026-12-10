@@ -331,6 +331,12 @@ function siteNavigationAllowed(req) {
   try{return allowed.includes(new URL(ref).origin)}catch(_){return false}
 }
 function redirectGoogleAppError(res,app,appState,error) {
+  if(app==="nettlevpn_admin") {
+    const state=String(appState||"").split(".")[0]||"";
+    const target="nettlevpnadmin://auth?"+new URLSearchParams({state,error:error||"google_login_failed"}).toString();
+    redirectToLocation(res,target);
+    return;
+  }
   if(app==="nettlevpn") {
     const target=new URL("/app.html",VPN_ORIGIN);
     if(appState)target.searchParams.set("state",appState);
@@ -349,7 +355,8 @@ function redirectToLocation(res,target) {
   res.statusCode=302;res.setHeader("Location",target);res.setHeader("Cache-Control","no-store");res.end();
 }
 function validGoogleAppState(app,state) {
-  if(!["ero","euromix","presidential","nettlevpn"].includes(app))return false;
+  if(!["ero","euromix","presidential","nettlevpn","nettlevpn_admin"].includes(app))return false;
+  if(app==="nettlevpn_admin")return /^[A-Za-z0-9_-]{32,64}\.[A-Za-z0-9_-]{43}$/.test(state);
   if(app==="presidential")return /^[A-Za-z0-9_-]{40,128}$/.test(state);
   return /^[A-Za-z0-9_-]{24,128}$/.test(state);
 }
@@ -359,6 +366,21 @@ async function completeGoogleAppLogin(res,oauthState,profile) {
   const userId=String(profile.id),telegramId=profile.telegram_id==null?null:String(profile.telegram_id);
   const displayName=profile.display_name||"Пользователь",username=profile.telegram_username||null;
   const now=Math.floor(Date.now()/1000);
+  if(app==="nettlevpn_admin") {
+    const [state,challenge]=appState.split(".");
+    if(!state||!challenge||profile.is_admin!==true) {
+      redirectToLocation(res,"nettlevpnadmin://auth?"+new URLSearchParams({state:state||"",error:"admin_required"}).toString());
+      return true;
+    }
+    const code=crypto.randomBytes(32).toString("base64url");
+    const codeHash=crypto.createHash("sha256").update(code).digest("hex");
+    await pool.query(
+      "INSERT INTO public.vpn_admin_mobile_auth_codes(code_hash,user_id,code_challenge,app_state,expires_at) VALUES($1,$2,$3,$4,now()+interval '90 seconds')",
+      [codeHash,userId,challenge,state]
+    );
+    redirectToLocation(res,"nettlevpnadmin://auth?"+new URLSearchParams({code,state}).toString());
+    return true;
+  }
   if(app==="nettlevpn") {
     const target=new URL("/app.html",VPN_ORIGIN);
     target.searchParams.set("google","success");
@@ -535,12 +557,16 @@ function session(req) {
     if (userId && !/^\d{1,20}$/.test(userId)) return null;
     if (telegramId && !/^\d{1,20}$/.test(telegramId)) return null;
     if (!userId && !telegramId) return null;
-    if (p.aud && (p.aud !== "euromix" || !isBearer)) return null;
-    return { userId, telegramId };
+    if (p.aud && (!["euromix","nettlevpn-admin"].includes(p.aud) || !isBearer)) return null;
+    return { userId, telegramId, audience:p.aud||null };
   } catch (_) { return null; }
 }
 async function userFor(req) {
   const identity = session(req); if (!identity) return null;
+  if(identity.audience==="nettlevpn-admin") {
+    const path=new URL(req.url,"https://api.nettlegroup.space").pathname;
+    if(!path.startsWith("/api/admin/"))return null;
+  }
   const fields = "id,telegram_id::text,telegram_username,display_name,is_admin,google_sub,email,avatar_url";
   const r = identity.userId
     ? await pool.query("SELECT "+fields+" FROM public.user_profiles WHERE id=$1",[identity.userId])
@@ -599,8 +625,115 @@ async function supportBotSend(token,chatId,message,replyMarkup) {
   if(replyMarkup)payload.reply_markup=replyMarkup;
   return supportBotRequest(token,"sendMessage",payload);
 }
+let cachedAdminFcmAccessToken=null;
+let cachedAdminFcmAccessTokenExpiresAt=0;
+
+function adminPushSecretKey() {
+  const root=process.env.SESSION_SECRET;
+  if(!root||root.length<32)throw new Error("SESSION_SECRET must be at least 32 characters");
+  return crypto.createHash("sha256").update("nettlevpn-admin-fcm-v1:"+root).digest();
+}
+function encryptAdminPushSecret(value) {
+  const iv=crypto.randomBytes(12);
+  const cipher=crypto.createCipheriv("aes-256-gcm",adminPushSecretKey(),iv);
+  cipher.setAAD(Buffer.from("nettlevpn-admin-fcm-v1"));
+  const encrypted=Buffer.concat([cipher.update(String(value),"utf8"),cipher.final()]);
+  return {ciphertext:encrypted.toString("base64url"),iv:iv.toString("base64url"),tag:cipher.getAuthTag().toString("base64url")};
+}
+function decryptAdminPushSecret(row) {
+  const decipher=crypto.createDecipheriv("aes-256-gcm",adminPushSecretKey(),Buffer.from(row.service_account_iv,"base64url"));
+  decipher.setAAD(Buffer.from("nettlevpn-admin-fcm-v1"));
+  decipher.setAuthTag(Buffer.from(row.service_account_tag,"base64url"));
+  return Buffer.concat([decipher.update(Buffer.from(row.service_account_ciphertext,"base64url")),decipher.final()]).toString("utf8");
+}
+async function loadAdminPushConfig() {
+  const result=await pool.query("SELECT project_id,service_account_ciphertext,service_account_iv,service_account_tag FROM public.vpn_admin_push_config WHERE id=1");
+  if(!result.rowCount)return null;
+  const row=result.rows[0];
+  return {projectId:row.project_id,serviceAccount:JSON.parse(decryptAdminPushSecret(row))};
+}
+async function firebaseAdminAccessToken(serviceAccount) {
+  if(cachedAdminFcmAccessToken&&cachedAdminFcmAccessTokenExpiresAt>Date.now()+60000)return cachedAdminFcmAccessToken;
+  const now=Math.floor(Date.now()/1000);
+  const encode=value=>Buffer.from(JSON.stringify(value)).toString("base64url");
+  const unsigned=encode({alg:"RS256",typ:"JWT"})+"."+encode({
+    iss:serviceAccount.client_email,
+    scope:"https://www.googleapis.com/auth/firebase.messaging",
+    aud:"https://oauth2.googleapis.com/token",
+    iat:now,exp:now+3600
+  });
+  const signer=crypto.createSign("RSA-SHA256");
+  signer.update(unsigned);
+  const assertion=unsigned+"."+signer.sign(serviceAccount.private_key).toString("base64url");
+  const response=await fetch("https://oauth2.googleapis.com/token",{
+    method:"POST",
+    headers:{"Content-Type":"application/x-www-form-urlencoded","Accept":"application/json"},
+    body:new URLSearchParams({grant_type:"urn:ietf:params:oauth:grant-type:jwt-bearer",assertion}),
+    signal:AbortSignal.timeout(10000)
+  });
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok||!data.access_token)throw new Error("firebase_service_account_auth_failed");
+  cachedAdminFcmAccessToken=data.access_token;
+  cachedAdminFcmAccessTokenExpiresAt=Date.now()+Math.max(60,Number(data.expires_in)||3600)*1000;
+  return cachedAdminFcmAccessToken;
+}
+async function createAdminMobileAuthCode(userId,state,challenge) {
+  const code=crypto.randomBytes(32).toString("base64url");
+  const codeHash=crypto.createHash("sha256").update(code).digest("hex");
+  await pool.query(
+    "INSERT INTO public.vpn_admin_mobile_auth_codes(code_hash,user_id,code_challenge,app_state,expires_at) VALUES($1,$2,$3,$4,now()+interval '90 seconds')",
+    [codeHash,userId,challenge,state]
+  );
+  return code;
+}
+async function sendAdminPushNotification(ticketId,userId) {
+  const [config,ticket,tokens]=await Promise.all([
+    loadAdminPushConfig(),
+    pool.query(
+      "SELECT t.ticket_code,t.subject FROM public.vpn_support_tickets t WHERE t.id=$1 AND t.user_id=$2",
+      [ticketId,userId]
+    ),
+    pool.query(
+      "SELECT p.id,p.fcm_token FROM public.vpn_admin_push_tokens p JOIN public.user_profiles u ON u.id=p.user_id WHERE u.is_admin=true AND p.disabled_at IS NULL"
+    )
+  ]);
+  if(!config||!ticket.rowCount||!tokens.rowCount)return {sent:0};
+  const account=config.serviceAccount;
+  if(account.project_id!==config.projectId||!account.client_email||!account.private_key)throw new Error("firebase_service_account_invalid");
+  const accessToken=await firebaseAdminAccessToken(account);
+  let sent=0;
+  for(const row of tokens.rows) {
+    const response=await fetch("https://fcm.googleapis.com/v1/projects/"+encodeURIComponent(config.projectId)+"/messages:send",{
+      method:"POST",
+      headers:{Authorization:"Bearer "+accessToken,"Content-Type":"application/json","Accept":"application/json"},
+      body:JSON.stringify({message:{
+        token:row.fcm_token,
+        notification:{title:"Новое сообщение в поддержке",body:"Обращение "+ticket.rows[0].ticket_code+" · "+String(ticket.rows[0].subject||"Поддержка").slice(0,90)},
+        data:{type:"support_message",ticketId:String(ticketId),ticketCode:String(ticket.rows[0].ticket_code)},
+        android:{priority:"HIGH",notification:{channel_id:"support_messages",sound:"default"}}
+      }}),
+      signal:AbortSignal.timeout(12000)
+    });
+    const data=await response.json().catch(()=>({}));
+    if(response.ok) {
+      sent++;
+      continue;
+    }
+    const message=String(data.error?.message||"");
+    const unregistered=message.includes("UNREGISTERED")||message.includes("registration-token-not-registered");
+    if(unregistered) {
+      await pool.query("UPDATE public.vpn_admin_push_tokens SET disabled_at=now(),updated_at=now() WHERE id=$1",[row.id]);
+    } else {
+      console.error("NettleVPN admin FCM send failed:",response.status,String(data.error?.status||"unknown"));
+    }
+  }
+  return {sent};
+}
+
 async function supportAssistantRespond({ticketId,userId,userText,source="web",telegramChatId=null,botConfig=null}) {
   const message=String(userText||"").trim().slice(0,4000);
+  try { await sendAdminPushNotification(ticketId,userId); }
+  catch(error) { console.error("NettleVPN admin push notification failed:",String(error.message||error).slice(0,180)); }
   const asksHuman=/(оператор|жив(ого|ой) человека|человек(а)? из поддержки|сотрудник(а)?|менеджер(а)?|специалист(а)?)/i.test(message);
   const needsHuman=/(не подключается|не работает vpn|vpn не работает|нет соединения|не проходит подключение|ключ.{0,30}(не работает|ошибк|недействител)|оплат.{0,35}(не прош|не зачисл|ошиб|списал)|списал.{0,30}(деньг|руб)|возврат|вернуть деньги|подписк.{0,30}(пропал|исчез|не актив)|аккаунт.{0,30}(взлом|чуж|заблок)|взломан|подозрительн.{0,20}доступ)/i.test(message);
   let reply="",escalate=asksHuman||needsHuman;
@@ -3458,6 +3591,35 @@ async function main(req,res,forcedPath) {
       paymentsEnabled:false
     });
   }
+  if (path === "/api/auth/admin/mobile-code" && req.method === "POST") {
+    if(!sameOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const admin=await userFor(req);
+    if(!admin)return out(res,401,{error:"authentication_required"});
+    if(!admin.is_admin)return out(res,403,{error:"admin_required"});
+    const d=await readBody(req),state=txt(d.state,64),challenge=txt(d.codeChallenge,64);
+    if(!/^[A-Za-z0-9_-]{32,64}$/.test(state)||!/^[A-Za-z0-9_-]{43}$/.test(challenge))
+      return out(res,400,{error:"mobile_auth_parameters_invalid"});
+    const code=await createAdminMobileAuthCode(admin.id,state,challenge);
+    return out(res,200,{deepLink:"nettlevpnadmin://auth?"+new URLSearchParams({code,state}).toString(),expiresIn:90});
+  }
+  if (path === "/api/auth/admin/mobile-exchange" && req.method === "POST") {
+    const d=await readBody(req),code=txt(d.code,64),state=txt(d.state,64),verifier=txt(d.codeVerifier,128);
+    if(!/^[A-Za-z0-9_-]{40,64}$/.test(code)||!/^[A-Za-z0-9_-]{32,64}$/.test(state)||!/^[A-Za-z0-9_-]{43,128}$/.test(verifier))
+      return out(res,400,{error:"mobile_auth_parameters_invalid"});
+    const challenge=crypto.createHash("sha256").update(verifier).digest("base64url");
+    const codeHash=crypto.createHash("sha256").update(code).digest("hex");
+    const redeemed=await pool.query(
+      "WITH used AS (UPDATE public.vpn_admin_mobile_auth_codes SET consumed_at=now() WHERE code_hash=$1 AND app_state=$2 AND code_challenge=$3 AND consumed_at IS NULL AND expires_at>now() RETURNING user_id) "+
+      "SELECT u.id,u.telegram_id::text,u.telegram_username,u.display_name,u.is_admin FROM used x JOIN public.user_profiles u ON u.id=x.user_id",
+      [codeHash,state,challenge]
+    );
+    if(!redeemed.rowCount)return out(res,401,{error:"mobile_auth_code_invalid_or_expired"});
+    const admin=redeemed.rows[0];
+    if(!admin.is_admin)return out(res,403,{error:"admin_required"});
+    const now=Math.floor(Date.now()/1000);
+    const accessToken=issue({uid:String(admin.id),aud:"nettlevpn-admin",iat:now,exp:now+7*24*60*60});
+    return out(res,200,{accessToken,tokenType:"Bearer",expiresIn:7*24*60*60,user:{id:admin.id,displayName:admin.display_name,username:admin.telegram_username,isAdmin:true}});
+  }
   if (path === "/api/auth/vpn-miniapp" && req.method === "POST") {
     if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
     const config=await loadSupportBotConfig();
@@ -3504,6 +3666,26 @@ async function main(req,res,forcedPath) {
   const u=await userFor(req);
   if (!u) return out(res,401,{error:"authentication_required"});
   if (path.startsWith("/api/admin/") && !u.is_admin) return out(res,403,{error:"admin_required"});
+  if (path === "/api/admin/mobile/push/register" && req.method === "POST") {
+    if(!sameOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),installationId=txt(d.installationId,128),fcmToken=txt(d.fcmToken,4096),deviceName=txt(d.deviceName,160);
+    if(!/^[A-Za-z0-9_-]{8,128}$/.test(installationId)||fcmToken.length<40||fcmToken.length>4096)
+      return out(res,400,{error:"push_registration_invalid"});
+    const saved=await pool.query(
+      "INSERT INTO public.vpn_admin_push_tokens(user_id,installation_id,fcm_token,device_name,disabled_at,last_seen_at,updated_at) VALUES($1,$2,$3,$4,NULL,now(),now()) "+
+      "ON CONFLICT(user_id,installation_id) DO UPDATE SET fcm_token=EXCLUDED.fcm_token,device_name=EXCLUDED.device_name,disabled_at=NULL,last_seen_at=now(),updated_at=now() "+
+      "RETURNING id",
+      [u.id,installationId,fcmToken,deviceName||null]
+    );
+    return out(res,200,{ok:true,registered:true,deviceId:saved.rows[0].id});
+  }
+  if (path === "/api/admin/mobile/push/unregister" && req.method === "POST") {
+    if(!sameOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),installationId=txt(d.installationId,128);
+    if(!installationId)return out(res,400,{error:"installation_id_required"});
+    await pool.query("UPDATE public.vpn_admin_push_tokens SET disabled_at=now(),updated_at=now() WHERE user_id=$1 AND installation_id=$2 AND disabled_at IS NULL",[u.id,installationId]);
+    return out(res,200,{ok:true});
+  }
   if(path==="/api/admin/support/ai-test"&&req.method==="POST") {
     const apiKey=process.env.OPENROUTER_API_KEY;
     if(!apiKey)return out(res,503,{ok:false,error:"openrouter_key_missing"});
@@ -3921,6 +4103,29 @@ async function main(req,res,forcedPath) {
   }
   if (!u.is_admin) return out(res,403,{error:"admin_required"});
   if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+  if(path==="/api/admin/mobile/push-config"&&req.method==="GET") {
+    const current=await pool.query("SELECT project_id,updated_at FROM public.vpn_admin_push_config WHERE id=1");
+    return out(res,200,{configured:!!current.rowCount,projectId:current.rows[0]?.project_id||null,updatedAt:current.rows[0]?.updated_at||null});
+  }
+  if(path==="/api/admin/mobile/push-config"&&req.method==="POST") {
+    const d=await readBody(req),projectId=txt(d.projectId,128);
+    if(!projectId||!d.serviceAccountJson||typeof d.serviceAccountJson!=="string"||d.serviceAccountJson.length>30000)
+      return out(res,400,{error:"firebase_config_required"});
+    let account;
+    try{account=JSON.parse(d.serviceAccountJson)}catch(_){return out(res,400,{error:"firebase_service_account_invalid_json"});}
+    if(account.type!=="service_account"||account.project_id!==projectId||!account.client_email||!String(account.private_key||"").includes("PRIVATE KEY"))
+      return out(res,400,{error:"firebase_service_account_invalid"});
+    const encrypted=encryptAdminPushSecret(JSON.stringify(account));
+    await pool.query(
+      "INSERT INTO public.vpn_admin_push_config(id,project_id,service_account_ciphertext,service_account_iv,service_account_tag,updated_by,updated_at) VALUES(1,$1,$2,$3,$4,$5,now()) "+
+      "ON CONFLICT(id) DO UPDATE SET project_id=EXCLUDED.project_id,service_account_ciphertext=EXCLUDED.service_account_ciphertext,service_account_iv=EXCLUDED.service_account_iv,service_account_tag=EXCLUDED.service_account_tag,updated_by=EXCLUDED.updated_by,updated_at=now()",
+      [projectId,encrypted.ciphertext,encrypted.iv,encrypted.tag,u.id]
+    );
+    cachedAdminFcmAccessToken=null;cachedAdminFcmAccessTokenExpiresAt=0;
+    try{await firebaseAdminAccessToken(account);}
+    catch(error){return out(res,400,{error:"firebase_service_account_auth_failed",detail:String(error.message||error).slice(0,160)});}
+    return out(res,200,{ok:true,configured:true,projectId});
+  }
   if(path==="/api/admin/promocodes"&&req.method==="GET") {
     const rows=await pool.query(
       "SELECT p.id,p.code,p.discount_type,p.discount_value,p.max_redemptions,p.max_redemptions_per_user,p.redeemed_count,p.min_order_kopecks,p.service_id,p.starts_at,p.ends_at,p.is_active,p.created_at,s.title AS service_title "+
