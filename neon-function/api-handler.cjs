@@ -305,18 +305,29 @@ function hashSubscriptionHwid(value) {
 }
 function subscriptionPricing(baseKopecks,deviceCount,months) {
   const count=Number(deviceCount),term=Number(months),base=Number(baseKopecks);
-  if(!Number.isSafeInteger(base)||base<1||!Number.isInteger(count)||count<1||count>20||![1,3,6,12].includes(term)) return null;
-  const fixedCoefficients={1:0.60,2:0.78,3:0.92,4:1.00};
-  const deviceCoefficient=count<=4?fixedCoefficients[count]:1+(count-4)*0.18;
-  const monthly=Math.round(base*deviceCoefficient/100)*100;
+  if(!Number.isSafeInteger(base)||base<1||!Number.isInteger(count)||count<4||count>100||![1,3,6,12].includes(term)) return null;
+
+  // The catalogue price covers the first four devices. Every extra slot adds 25 RUB/month.
+  const extraDevicePriceKopecks=2500;
+  const undiscountedMonthly=base+Math.max(0,count-4)*extraDevicePriceKopecks;
+  const deviceCoefficient=count<=5?1:count<=9?0.95:count<=19?0.90:count<=49?0.85:0.80;
+  const monthly=Math.round(undiscountedMonthly*deviceCoefficient/100)*100;
+
   const termCoefficients={1:1,3:0.92,6:0.85,12:0.75};
-  const total=Math.round(monthly*term*termCoefficients[term]/100)*100;
+  const termCoefficient=termCoefficients[term];
+  const total=Math.round(monthly*term*termCoefficient/100)*100;
+  const undiscountedTotal=undiscountedMonthly*term;
   return {
     priceKopecks:total,
     monthlyPriceKopecks:monthly,
+    averageMonthlyKopecks:Math.round(total/term),
+    undiscountedMonthlyKopecks:undiscountedMonthly,
+    undiscountedTotalKopecks:undiscountedTotal,
+    savingsKopecks:Math.max(0,undiscountedTotal-total),
+    extraDevicePriceKopecks,
     deviceCoefficient,
-    termCoefficient:termCoefficients[term],
-    totalDiscountPercent:Math.round((1-(monthly/base)*termCoefficients[term])*1000)/10
+    termCoefficient,
+    totalDiscountPercent:Math.round((1-total/undiscountedTotal)*1000)/10
   };
 }
 
@@ -3059,14 +3070,20 @@ async function main(req,res,forcedPath) {
       products:services.rows,
       locations:locations.rows,
       subscriptionOptions:{
-        deviceOptions:Array.from({length:20},(_,index)=>index+1),
+        minDevices:4,
+        maxDevices:100,
         monthOptions:[1,3,6,12],
         baseDevices:4,
-        deviceCoefficients:{1:0.60,2:0.78,3:0.92,4:1.00},
-        extraDeviceCoefficient:0.18,
+        extraDevicePriceKopecks:2500,
+        deviceTierDiscounts:[
+          {from:4,to:5,coefficient:1.00},
+          {from:6,to:9,coefficient:0.95},
+          {from:10,to:19,coefficient:0.90},
+          {from:20,to:49,coefficient:0.85},
+          {from:50,to:100,coefficient:0.80}
+        ],
         termCoefficients:{1:1,3:0.92,6:0.85,12:0.75},
-        pricingModel:"tiered_device_price_with_term_discount",
-        maxDevices:20
+        pricingModel:"four_devices_base_plus_extra_slots_with_volume_and_term_discounts"
       },
       mode:"live",
       providerConfigured:!!panel,
@@ -3110,7 +3127,7 @@ async function main(req,res,forcedPath) {
     const deviceCount=Number(d.deviceCount);
     const months=Number(d.months);
     if (!Number.isSafeInteger(serviceId)||serviceId<1) return out(res,400,{error:"service_id_required"});
-    if (!Number.isInteger(deviceCount)||deviceCount<1||deviceCount>20) return out(res,400,{error:"invalid_device_count"});
+    if (!Number.isInteger(deviceCount)||deviceCount<4||deviceCount>100) return out(res,400,{error:"invalid_device_count"});
     if (![1,3,6,12].includes(months)) return out(res,400,{error:"invalid_subscription_term"});
     if (d.termsAccepted!==true) return out(res,400,{error:"terms_acceptance_required"});
     if (d.personalDataConsent!==true) return out(res,400,{error:"personal_data_consent_required"});
