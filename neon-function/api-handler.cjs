@@ -75,8 +75,8 @@ function verifyTelegram(data) {
     name: ((typeof data.first_name === "string" ? data.first_name : "")+" "+(typeof data.last_name === "string" ? data.last_name : "")).trim().slice(0,120) || "Пользователь" };
 }
 
-function verifyTelegramMiniApp(initData) {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
+function verifyTelegramMiniApp(initData, botToken = process.env.TELEGRAM_BOT_TOKEN) {
+  const token = botToken;
   if (!token || typeof initData !== "string" || initData.length < 1 || initData.length > 16384) return null;
   try {
     const params = new URLSearchParams(initData);
@@ -583,8 +583,21 @@ async function supportBotRequest(token,method,payload) {
   if(!response.ok||data.ok!==true)throw new Error("telegram_"+method+"_failed");
   return data.result;
 }
-async function supportBotSend(token,chatId,message) {
-  return supportBotRequest(token,"sendMessage",{chat_id:String(chatId),text:String(message).slice(0,4000),disable_web_page_preview:true});
+function vpnMiniAppUrl(section) {
+  const url = new URL("/miniapp.html", VPN_ORIGIN);
+  if (section) url.searchParams.set("tab", section);
+  return url.toString();
+}
+function vpnMiniAppKeyboard(section) {
+  return {inline_keyboard:[
+    [{text:"Открыть NettleVPN",web_app:{url:vpnMiniAppUrl(section)}}],
+    [{text:"Поддержка",url:VPN_ORIGIN+"/support.html"}]
+  ]};
+}
+async function supportBotSend(token,chatId,message,replyMarkup) {
+  const payload={chat_id:String(chatId),text:String(message).slice(0,4000),disable_web_page_preview:true};
+  if(replyMarkup)payload.reply_markup=replyMarkup;
+  return supportBotRequest(token,"sendMessage",payload);
 }
 async function processSupportTelegramUpdate(update,config) {
   const message=update&&update.message;
@@ -613,7 +626,51 @@ async function processSupportTelegramUpdate(update,config) {
     return;
   }
   if(start) {
-    await supportBotSend(config.token,chatId,"Это бот поддержки NettleVPN. Чтобы подключить чат, открой раздел «Поддержка» на сайте, нажми «Подключить Telegram» и перейди по персональной ссылке.");
+    await supportBotSend(config.token,chatId,
+      "Привет! Это NettleVPN. Здесь можно открыть приложение, выбрать подписку, проверить баланс и управлять устройствами.\n\nНажми кнопку ниже, чтобы начать.",
+      vpnMiniAppKeyboard("home"));
+    return;
+  }
+  if(/^\/(?:app|buy)(?:@\w+)?$/i.test(text)) {
+    await supportBotSend(config.token,chatId,"Открывай NettleVPN. Все действия выполняются в защищённом мини-приложении.",vpnMiniAppKeyboard(text.startsWith("/buy")?"store":"home"));
+    return;
+  }
+  if(/^\/balance(?:@\w+)?$/i.test(text)) {
+    const profile=await pool.query("SELECT id FROM public.user_profiles WHERE telegram_id=$1",[telegramUserId]);
+    if(!profile.rowCount) {
+      await supportBotSend(config.token,chatId,"Сначала открой мини-приложение и создай или привяжи аккаунт Nettle Verify.",vpnMiniAppKeyboard("home"));
+      return;
+    }
+    const balance=await pool.query("SELECT balance_kopecks FROM public.wallet_accounts WHERE user_id=$1",[profile.rows[0].id]);
+    const amount=Number(balance.rows[0]?.balance_kopecks||0)/100;
+    await supportBotSend(config.token,chatId,"Текущий баланс: "+new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2}).format(amount)+" ₽",vpnMiniAppKeyboard("balance"));
+    return;
+  }
+  if(/^\/subscription(?:@\w+)?$/i.test(text)) {
+    const profile=await pool.query("SELECT id FROM public.user_profiles WHERE telegram_id=$1",[telegramUserId]);
+    if(!profile.rowCount) {
+      await supportBotSend(config.token,chatId,"Открой мини-приложение, чтобы войти в NettleVPN.",vpnMiniAppKeyboard("home"));
+      return;
+    }
+    const grant=await pool.query(
+      "SELECT g.expires_at,g.device_limit,s.title FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id "+
+      "WHERE g.user_id=$1 AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) "+
+      "ORDER BY g.expires_at DESC NULLS FIRST,g.created_at DESC LIMIT 1",[profile.rows[0].id]);
+    if(!grant.rowCount) {
+      await supportBotSend(config.token,chatId,"У тебя пока нет активной подписки. Выбери тариф в мини-приложении.",vpnMiniAppKeyboard("store"));
+      return;
+    }
+    const item=grant.rows[0];
+    const expiry=item.expires_at?new Date(item.expires_at).toLocaleDateString("ru-RU"):"без срока окончания";
+    await supportBotSend(config.token,chatId,"Подписка: "+(item.title||"Personal")+"\nЛимит устройств: "+item.device_limit+"\nДействует до: "+expiry,vpnMiniAppKeyboard("subscription"));
+    return;
+  }
+  if(/^\/support(?:@\w+)?$/i.test(text)) {
+    await supportBotSend(config.token,chatId,"Открой поддержку NettleVPN. Обращения и переписка доступны в мини-приложении.",vpnMiniAppKeyboard("support"));
+    return;
+  }
+  if(/^\/help(?:@\w+)?$/i.test(text)) {
+    await supportBotSend(config.token,chatId,"Команды NettleVPN:\n/start — главное меню\n/app — открыть приложение\n/buy — выбрать подписку\n/balance — проверить баланс\n/subscription — состояние подписки\n/support — написать в поддержку",vpnMiniAppKeyboard("home"));
     return;
   }
   if(/^\/stop(?:@\w+)?$/i.test(text)) {
@@ -3189,6 +3246,37 @@ async function main(req,res,forcedPath) {
       paymentsEnabled:false
     });
   }
+  if (path === "/api/auth/vpn-miniapp" && req.method === "POST") {
+    if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const config=await loadSupportBotConfig();
+    if(!config)return out(res,503,{error:"vpn_telegram_bot_not_configured"});
+    const data=await readBody(req),ident=verifyTelegramMiniApp(data.initData,config.token);
+    if(!ident)return out(res,401,{error:"telegram_miniapp_signature_invalid_or_expired"});
+    const adminId=String(process.env.INITIAL_ADMIN_TELEGRAM_ID||"");
+    if(!/^\d{1,20}$/.test(adminId))throw new Error("INITIAL_ADMIN_TELEGRAM_ID is not configured");
+    const current=await userFor(req);
+    let user;
+    if(current) {
+      if(ident.id===adminId&&!current.is_admin)return out(res,403,{error:"admin_identity_link_requires_admin_session"});
+      const occupied=await pool.query("SELECT id FROM public.user_profiles WHERE telegram_id=$1",[ident.id]);
+      if(occupied.rowCount&&String(occupied.rows[0].id)!==String(current.id))return out(res,409,{error:"telegram_already_linked"});
+      const linked=await pool.query(
+        "UPDATE public.user_profiles SET telegram_id=$1,telegram_username=$2,display_name=COALESCE(NULLIF($3,''),display_name),updated_at=now() WHERE id=$4 AND (telegram_id IS NULL OR telegram_id=$1) RETURNING id,telegram_id::text,telegram_username,display_name,is_admin,google_sub,email,avatar_url",
+        [ident.id,ident.username,ident.name,current.id]);
+      if(!linked.rowCount)return out(res,409,{error:"telegram_already_linked"});
+      user=linked.rows[0];
+    } else {
+      const created=await pool.query(
+        "INSERT INTO public.user_profiles(telegram_id,telegram_username,display_name,is_admin) VALUES($1,$2,$3,$1=$4::bigint) "+
+        "ON CONFLICT(telegram_id) DO UPDATE SET telegram_username=EXCLUDED.telegram_username,display_name=EXCLUDED.display_name,is_admin=public.user_profiles.is_admin OR EXCLUDED.is_admin,updated_at=now() "+
+        "RETURNING id,telegram_id::text,telegram_username,display_name,is_admin,google_sub,email,avatar_url",
+        [ident.id,ident.username,ident.name,adminId]);
+      user=created.rows[0];
+    }
+    const token=issue({uid:String(user.id),tg:String(user.telegram_id),exp:Math.floor(Date.now()/1000)+TTL});
+    setAccountSessionCookie(res,token);
+    return out(res,200,{user:{id:user.id,telegramId:user.telegram_id,username:user.telegram_username,displayName:user.display_name,isAdmin:user.is_admin,email:user.email,avatarUrl:user.avatar_url,googleLinked:!!user.google_sub,telegramLinked:!!user.telegram_id}});
+  }
   if (path === "/api/telegram/support/webhook" && req.method === "POST") {
     const config=await loadSupportBotConfig();
     const supplied=String(req.headers["x-telegram-bot-api-secret-token"]||"");
@@ -3672,6 +3760,20 @@ async function main(req,res,forcedPath) {
         secret_token:webhookSecret,
         allowed_updates:["message"],
         drop_pending_updates:false
+      });
+      await supportBotRequest(token,"setMyCommands",{
+        commands:[
+          {command:"start",description:"Открыть главное меню"},
+          {command:"app",description:"Открыть NettleVPN"},
+          {command:"buy",description:"Выбрать подписку"},
+          {command:"balance",description:"Проверить баланс"},
+          {command:"subscription",description:"Проверить подписку"},
+          {command:"support",description:"Открыть поддержку"},
+          {command:"help",description:"Список команд"}
+        ]
+      });
+      await supportBotRequest(token,"setChatMenuButton",{
+        menu_button:{type:"web_app",text:"Открыть NettleVPN",web_app:{url:vpnMiniAppUrl("home")}}
       });
     } catch(error) {return out(res,502,{error:"support_bot_connection_failed"});}
     const encrypted=encryptSupportBotToken(token),hash=crypto.createHash("sha256").update(webhookSecret).digest("hex");
