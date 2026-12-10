@@ -3176,7 +3176,7 @@ async function main(req,res,forcedPath) {
 
       const providerExpiry=grant.expires_at;
       const credentials=await c.query(
-        "SELECT id,device_name,provider_username,device_key,status FROM public.vpn_devices WHERE service_grant_id=$1 ORDER BY created_at ASC FOR UPDATE",
+        "SELECT id,device_name,provider_username,device_key,status FROM public.vpn_devices WHERE service_grant_id=$1 AND status='active' ORDER BY created_at ASC FOR UPDATE",
         [grant.id]
       );
       let sharedCredential=null;
@@ -3247,7 +3247,7 @@ async function main(req,res,forcedPath) {
       transactionStarted=false;
       return out(res,200,{
         purchase:{id:purchaseOrder.rows[0].id,product:product.title,grant,deviceCount,months,priceKopecks:price,monthlyPriceKopecks:pricing.monthlyPriceKopecks,deviceCoefficient:pricing.deviceCoefficient,termCoefficient:pricing.termCoefficient},
-        config:{device:sharedCredential,subscriptionUrl:subscriptionUrlForGrant(grant.id),format:"happ_subscription",deviceLimit},
+        config:{subscriptionUrl:subscriptionUrlForGrant(grant.id),format:"happ_subscription",deviceLimit:deviceCount},
         balanceKopecks:updatedWallet.rows[0].balance_kopecks
       });
     } catch(e) {
@@ -3276,21 +3276,33 @@ async function main(req,res,forcedPath) {
     } finally { c.release(); }
   }
   if (path === "/api/vpn/dashboard" && req.method === "GET") {
-    const [locations, grants, devices, panel] = await Promise.all([
+    const [locations,grants,panel]=await Promise.all([
       pool.query("SELECT slug,country_code,country_name,city,is_demo,is_connectable FROM public.vpn_locations WHERE is_active=true ORDER BY sort_order,slug"),
       pool.query("SELECT g.id,g.starts_at,g.expires_at,g.status,g.device_limit,g.term_months,s.title AS service_title,s.price_label,s.duration_days FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE g.user_id=$1 AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) ORDER BY g.expires_at DESC NULLS FIRST,g.created_at DESC LIMIT 1",[u.id]),
-      pool.query("SELECT d.id,d.device_name,d.location_slug,l.country_name,l.city,d.status,CASE WHEN d.status='active' AND d.provider_username IS NOT NULL AND d.device_key LIKE 'vless://%' AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) THEN d.device_key ELSE NULL END AS device_key,CASE WHEN d.status='revoked' THEN 'revoked' WHEN d.provider_username IS NULL THEN 'not_provisioned' WHEN g.status<>'active' OR g.starts_at>now() OR (g.expires_at IS NOT NULL AND g.expires_at<=now()) THEN 'subscription_expired' ELSE 'active' END AS access_status,d.created_at,d.revoked_at FROM public.vpn_devices d JOIN public.vpn_locations l ON l.slug=d.location_slug JOIN public.service_grants g ON g.id=d.service_grant_id WHERE d.user_id=$1 ORDER BY d.created_at DESC LIMIT 20",[u.id]),
       loadVpnPanelConfig()
     ]);
+    const subscription=grants.rows[0]||null;
+    let registeredDevices=[];
+    if(subscription) {
+      const result=await pool.query(
+        "SELECT id,device_model,device_os,os_version,status,first_seen_at,last_seen_at,revoked_at FROM public.vpn_subscription_devices WHERE service_grant_id=$1 ORDER BY status ASC,last_seen_at DESC",
+        [subscription.id]
+      );
+      registeredDevices=result.rows;
+    }
+    const devicesUsed=registeredDevices.filter(device=>device.status==="active").length;
+    const deviceLimit=Number(subscription?.device_limit||0);
     return out(res,200,{
       mode:"live",
       providerConfigured:!!panel,
       connectable:!!panel && locations.rows.some(item=>item.slug==="nl-amsterdam"&&item.is_connectable),
-      deviceLimit:Number(grants.rows[0]?.device_limit||4),
-      termMonths:Number(grants.rows[0]?.term_months||1),
-      locations:locations.rows,
-      subscription:grants.rows[0]||null,
-      devices:devices.rows
+      deviceLimit,
+      devicesUsed,
+      termMonths:Number(subscription?.term_months||1),
+      subscription,
+      subscriptionUrl:subscription?subscriptionUrlForGrant(subscription.id):null,
+      registeredDevices,
+      locations:locations.rows
     });
   }
   if (path === "/api/vpn/devices" && req.method === "POST") {
