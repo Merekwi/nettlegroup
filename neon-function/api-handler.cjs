@@ -599,6 +599,99 @@ async function supportBotSend(token,chatId,message,replyMarkup) {
   if(replyMarkup)payload.reply_markup=replyMarkup;
   return supportBotRequest(token,"sendMessage",payload);
 }
+async function supportAssistantRespond({ticketId,userId,userText,source="web",telegramChatId=null,botConfig=null}) {
+  const message=String(userText||"").trim().slice(0,4000);
+  const asksHuman=/(оператор|жив(ого|ой) человека|человек(а)? из поддержки|сотрудник(а)?|менеджер(а)?|специалист(а)?)/i.test(message);
+  const needsHuman=/(не подключается|не работает vpn|vpn не работает|нет соединения|не проходит подключение|ключ.{0,30}(не работает|ошибк|недействител)|оплат.{0,35}(не прош|не зачисл|ошиб|списал)|списал.{0,30}(деньг|руб)|возврат|вернуть деньги|подписк.{0,30}(пропал|исчез|не актив)|аккаунт.{0,30}(взлом|чуж|заблок)|взломан|подозрительн.{0,20}доступ)/i.test(message);
+  let reply="",escalate=asksHuman||needsHuman;
+  if(!escalate) {
+    const apiKey=process.env.OPENROUTER_API_KEY;
+    const model=process.env.OPENROUTER_MODEL||"google/gemma-4-31b-it:free";
+    if(!apiKey) escalate=true;
+    else {
+      try {
+        const history=await pool.query(
+          "SELECT sender_role,body FROM public.vpn_support_messages WHERE ticket_id=$1 ORDER BY created_at DESC,id DESC LIMIT 10",
+          [ticketId]
+        );
+        const conversation=history.rows.reverse().map(item=>({
+          role:item.sender_role==="user"?"user":"assistant",
+          content:String(item.body||"").slice(0,2500)
+        }));
+        const response=await fetch("https://openrouter.ai/api/v1/chat/completions",{
+          method:"POST",
+          headers:{
+            "Authorization":"Bearer "+apiKey,
+            "Content-Type":"application/json",
+            "HTTP-Referer":VPN_ORIGIN,
+            "X-Title":"NettleVPN Support"
+          },
+          body:JSON.stringify({
+            model,
+            temperature:0.2,
+            max_tokens:500,
+            response_format:{type:"json_object"},
+            messages:[
+              {role:"system",content:
+                "Ты AI-помощник первой линии поддержки NettleVPN. Отвечай только по-русски, коротко, спокойно и конкретно. "+
+                "Твоя задача — объяснять базовые вещи: навигацию по сайту и Telegram Mini App, где посмотреть баланс/подписку/устройства, как открыть магазин и поддержку, общие инструкции по приложению Happ и использованию ссылки подписки. "+
+                "Не выполняй никаких действий и не утверждай, что можешь менять аккаунт, баланс, оплату, подписку, устройства, VPN-ключи или настройки сервера. У тебя нет таких инструментов и прав. "+
+                "Не проси пароли, коды входа, токены, VLESS-ссылки целиком, данные банковской карты или другие секреты. Не проси отправлять секреты в чат. "+
+                "Не обещай, что VPN-сервер или подключение уже работают: если вопрос касается отсутствия соединения, неработающего ключа, платежа, возврата, пропавшей подписки, блокировки или безопасности аккаунта — передай оператору. "+
+                "Если пользователь просит человека/оператора или вопрос требует проверки данных/доступов/денег, установи escalate=true и сообщи, что передаёшь обращение оператору. "+
+                "Если не уверен в ответе, не выдумывай и передай оператору. Не давай юридических, финансовых или технических гарантий. "+
+                "Верни только JSON: {\"reply\":\"ответ пользователю\",\"escalate\":false}. Поле escalate должно быть true, если нужен оператор."
+              },
+              ...conversation
+            ]
+          }),
+          signal:AbortSignal.timeout(18000)
+        });
+        if(!response.ok)throw new Error("OpenRouter HTTP "+response.status);
+        const payload=await response.json();
+        const content=payload.choices&&payload.choices[0]&&payload.choices[0].message&&payload.choices[0].message.content;
+        if(!content)throw new Error("OpenRouter empty response");
+        let parsed;
+        try {
+          const clean=String(content).replace(/^\s*```(?:json)?/i,"").replace(/```\s*$/,"").trim();
+          parsed=JSON.parse(clean);
+        } catch(_) {
+          parsed={reply:String(content),escalate:false};
+        }
+        reply=typeof parsed.reply==="string"?parsed.reply.trim().slice(0,1800):"";
+        escalate=parsed.escalate===true;
+        if(!reply)throw new Error("OpenRouter returned no reply");
+      } catch(error) {
+        console.error("NettleVPN support assistant failed:",error.message);
+        escalate=true;
+        reply="Сейчас AI-помощник временно недоступен. Я передал обращение оператору, ответ появится здесь.";
+      }
+    }
+  }
+  if(escalate&&!reply) {
+    reply=asksHuman
+      ?"Понял. Передал обращение оператору. Специалист ответит в этом чате поддержки."
+      :needsHuman
+        ?"Этот вопрос требует проверки специалистом. Передал обращение оператору, ответ появится здесь."
+        :"Не хочу вводить тебя в заблуждение: вопрос требует проверки специалистом. Передал обращение оператору.";
+  } else if(escalate&&!/(оператор|специалист|передал|передаю)/i.test(reply)) {
+    reply=reply+"\n\nПередал обращение оператору. Специалист продолжит здесь.";
+  }
+  await pool.query(
+    "INSERT INTO public.vpn_support_messages(ticket_id,sender_role,sender_user_id,source,body) VALUES($1,'assistant',NULL,$2,$3)",
+    [ticketId,source,reply]
+  );
+  await pool.query(
+    "UPDATE public.vpn_support_tickets SET status=$1,updated_at=now() WHERE id=$2",
+    [escalate?"waiting_admin":"waiting_user",ticketId]
+  );
+  if(telegramChatId&&botConfig) {
+    try { await supportBotSend(botConfig.token,telegramChatId,reply); }
+    catch(error) { console.error("NettleVPN support assistant Telegram reply failed:",error.message); }
+  }
+  return {reply,escalated:escalate};
+}
+
 async function processSupportTelegramUpdate(update,config) {
   const message=update&&update.message;
   if(!message||!message.chat||message.chat.type!=="private"||!message.from||!message.text)return;
@@ -706,7 +799,7 @@ async function processSupportTelegramUpdate(update,config) {
     try{await client.query("ROLLBACK")}catch(_){}
     throw error;
   } finally {client.release();}
-  await supportBotSend(config.token,chatId,"Сообщение добавлено в обращение "+ticket.ticket_code+". Ответ администрации придёт сюда.");
+  await supportAssistantRespond({ticketId:ticket.id,userId, userText:text,source:"telegram",telegramChatId:chatId,botConfig:config});
 }
 
 async function evaluateVpnPromo(db,userId,serviceId,code,originalPrice,lockRow) {
@@ -3360,7 +3453,8 @@ async function main(req,res,forcedPath) {
       await client.query("INSERT INTO public.vpn_support_messages(ticket_id,sender_role,sender_user_id,source,body) VALUES($1,'user',$2,'web',$3)",[ticket.id,u.id,body]);
       await client.query("UPDATE public.vpn_support_tickets SET status='waiting_admin',updated_at=now() WHERE id=$1",[ticket.id]);
       await client.query("COMMIT");
-      return out(res,201,{ticket:{id:ticket.id,ticket_code:ticket.ticket_code,status:"waiting_admin"}});
+      const assistant=await supportAssistantRespond({ticketId:ticket.id,userId:u.id,userText:body,source:"web"});
+      return out(res,201,{ticket:{id:ticket.id,ticket_code:ticket.ticket_code,status:assistant.escalated?"waiting_admin":"waiting_user"},assistant:{reply:assistant.reply,escalated:assistant.escalated}});
     } catch(error) {
       try{await client.query("ROLLBACK")}catch(_){}
       throw error;
