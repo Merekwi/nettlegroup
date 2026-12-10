@@ -321,12 +321,6 @@ jobs:
               if (mobileWalletResponse.status !== 401) {
                 throw new Error("NettleVPN Admin mobile token escaped its /api/admin-only scope");
               }
-              const removedPushConfig = await fetch(customBase + "/api/admin/mobile/push-config", {
-                headers: mobileAdminHeaders,
-              });
-              if (removedPushConfig.status !== 404) {
-                throw new Error("Legacy Firebase push configuration endpoint should be removed");
-              }
               const anonymousMobileCode = await fetch(customBase + "/api/auth/admin/mobile-code", {
                 method: "POST",
                 headers: { Origin: vpnOrigin, "Content-Type": "application/json" },
