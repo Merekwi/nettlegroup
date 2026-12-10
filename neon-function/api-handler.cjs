@@ -4173,7 +4173,10 @@ async function main(req,res,forcedPath) {
   if(path==="/api/admin/support/tickets"&&req.method==="GET") {
     const rows=await pool.query(
       "SELECT t.id,t.ticket_code,t.subject,t.status,t.created_at,t.updated_at,u.id AS user_id,u.display_name,u.email,u.telegram_username, "+
-      "(SELECT m.body FROM public.vpn_support_messages m WHERE m.ticket_id=t.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_message "+
+      "(SELECT m.body FROM public.vpn_support_messages m WHERE m.ticket_id=t.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_message, "+
+      "(SELECT m.id FROM public.vpn_support_messages m WHERE m.ticket_id=t.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_message_id, "+
+      "(SELECT m.sender_role FROM public.vpn_support_messages m WHERE m.ticket_id=t.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_message_role, "+
+      "(SELECT m.created_at FROM public.vpn_support_messages m WHERE m.ticket_id=t.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_message_at "+
       "FROM public.vpn_support_tickets t JOIN public.user_profiles u ON u.id=t.user_id ORDER BY CASE t.status WHEN 'waiting_admin' THEN 0 WHEN 'open' THEN 1 WHEN 'waiting_user' THEN 2 ELSE 3 END,t.updated_at DESC LIMIT 200");
     return out(res,200,{tickets:rows.rows});
   }
