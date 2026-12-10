@@ -327,9 +327,9 @@ jobs:
                 body: JSON.stringify({ deviceName: "Smoke device", locationSlug: "nl-amsterdam" }),
               });
               const vpnDeviceBeforeProviderData = await vpnDeviceBeforeProvider.json();
-              if (vpnDeviceBeforeProvider.status !== 503 ||
-                  vpnDeviceBeforeProviderData.error !== "vpn_provider_not_configured") {
-                throw new Error("NettleVPN must block key creation until a real VPN provider is configured");
+              if (vpnDeviceBeforeProvider.status !== 410 ||
+                  vpnDeviceBeforeProviderData.error !== "device_slots_are_registered_by_happ") {
+                throw new Error("NettleVPN must not create one VLESS key per device; Happ HWID registration is used instead");
               }
               const vpnDeviceAdminAnonymous = await fetch(customBase + "/api/admin/vpn/devices", {
                 headers: { Origin: vpnOrigin },
@@ -354,10 +354,21 @@ jobs:
                   storeData.providerConfigured !== false ||
                   storeData.purchaseEnabled !== false ||
                   storeData.paymentsEnabled !== false ||
-                  JSON.stringify(storeData.subscriptionOptions?.deviceOptions) !== JSON.stringify([1, 2, 3, 4]) ||
+                  JSON.stringify(storeData.subscriptionOptions?.deviceOptions) !== JSON.stringify(Array.from({ length: 20 }, (_, index) => index + 1)) ||
                   JSON.stringify(storeData.subscriptionOptions?.monthOptions) !== JSON.stringify([1, 3, 6, 12]) ||
-                  Number(storeData.subscriptionOptions?.baseDevices) !== 4) {
+                  Number(storeData.subscriptionOptions?.maxDevices) !== 20 ||
+                  Number(storeData.subscriptionOptions?.deviceCoefficients?.[4]) !== 1 ||
+                  Number(storeData.subscriptionOptions?.extraDeviceCoefficient) !== 0.18 ||
+                  Number(storeData.subscriptionOptions?.termCoefficients?.[12]) !== 0.75) {
                 throw new Error("NettleVPN store must block sales until a real server is configured");
+              }
+              const invalidHappSubscription = await fetch(customBase + "/api/vpn/subscription/1.invalidsignature", {
+                headers: { Origin: vpnOrigin, Accept: "text/plain" },
+              });
+              if (invalidHappSubscription.status !== 404 ||
+                  invalidHappSubscription.headers.get("subscription-always-hwid-enable") !== "1" ||
+                  !(await invalidHappSubscription.text()).includes("invalid")) {
+                throw new Error("NettleVPN Happ subscription endpoint must reject invalid signed links safely");
               }
               const walletResponse = await fetch(customBase + "/api/wallet", {
                 headers: {
@@ -394,7 +405,7 @@ jobs:
                   Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
                   "Content-Type": "application/json",
                 },
-                body: JSON.stringify({ serviceId: Number(storeData.products[0].id), deviceCount: 5, months: 2, termsAccepted: true, personalDataConsent: true }),
+                body: JSON.stringify({ serviceId: Number(storeData.products[0].id), deviceCount: 21, months: 2, termsAccepted: true, personalDataConsent: true }),
               });
               const invalidSubscriptionConfigData = await invalidSubscriptionConfig.json();
               if (invalidSubscriptionConfig.status !== 400 ||
