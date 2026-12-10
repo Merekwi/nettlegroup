@@ -30,6 +30,6 @@ jobs:
       - name: Check active Neon function entrypoint
         run: node --check neon-function/index.mjs
       - name: Check active Neon API handler
-        run: node --check neon-function/api-handler.cjs
+        run: node --check neon-function/api-handler.cjs && node --check neon-function/subscription-pricing.cjs
       - name: Test date and minister balance rules
-        run: node --test neon-function/date-utils.test.cjs neon-function/minister-balance.test.cjs
+        run: node --test neon-function/date-utils.test.cjs neon-function/minister-balance.test.cjs neon-function/subscription-pricing.test.cjs
