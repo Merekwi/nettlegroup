@@ -3069,9 +3069,13 @@ async function main(req,res,forcedPath) {
         "UPDATE public.wallet_accounts SET balance_kopecks=balance_kopecks-$2,updated_at=now() WHERE user_id=$1 RETURNING balance_kopecks",
         [u.id,price]
       );
+      const purchaseOrder=await c.query(
+        "INSERT INTO public.vpn_purchase_orders(user_id,service_grant_id,service_id,device_count,term_months,price_kopecks) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+        [u.id,grant.id,serviceId,deviceCount,months,price]
+      );
       await c.query(
-        "INSERT INTO public.wallet_transactions(user_id,amount_kopecks,balance_after_kopecks,transaction_type,reference_type,reference_id,description) VALUES($1,$2,$3,'purchase','service_grant',$4,$5)",
-        [u.id,-price,updatedWallet.rows[0].balance_kopecks,grant.id,"Personal · "+deviceCount+" устройств · "+months+" мес."]
+        "INSERT INTO public.wallet_transactions(user_id,amount_kopecks,balance_after_kopecks,transaction_type,reference_type,reference_id,description) VALUES($1,$2,$3,'purchase','vpn_purchase',$4,$5)",
+        [u.id,-price,updatedWallet.rows[0].balance_kopecks,purchaseOrder.rows[0].id,"Personal · "+deviceCount+" устройств · "+months+" мес."]
       );
       await c.query(
         "INSERT INTO public.vpn_legal_acceptances(user_id,service_grant_id,agreement_version,privacy_consent_version,user_agent) VALUES($1,$2,$3,$4,$5)",
@@ -3079,12 +3083,12 @@ async function main(req,res,forcedPath) {
       );
       await c.query(
         "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'wallet_product_purchased','service_grant',$2,$3::jsonb)",
-        [u.id,String(grant.id),JSON.stringify({serviceId,priceKopecks:price,monthlyBasePriceKopecks:monthlyBasePrice,deviceCount,months,provider:"marzban"})]
+        [u.id,String(grant.id),JSON.stringify({purchaseOrderId:purchaseOrder.rows[0].id,serviceId,priceKopecks:price,monthlyBasePriceKopecks:monthlyBasePrice,deviceCount,months,provider:"marzban"})]
       );
       await c.query("COMMIT");
       transactionStarted=false;
       return out(res,200,{
-        purchase:{product:product.title,grant,deviceCount,months,priceKopecks:price},
+        purchase:{id:purchaseOrder.rows[0].id,product:product.title,grant,deviceCount,months,priceKopecks:price},
         config:{device:provisionedDevices[0]||null,devices:provisionedDevices,format:"vless",deviceCount},
         balanceKopecks:updatedWallet.rows[0].balance_kopecks
       });
