@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#12251d">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Вход в NettleVPN Admin</title>
+  <style>
+    :root{color-scheme:light;--bg:#f4f4ed;--ink:#17231b;--muted:#6d766d;--green:#244b36;--line:#dce4d9;--soft:#e7eee6}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;background:radial-gradient(circle at 85% 0,#e1eadf 0,transparent 36%),var(--bg);color:var(--ink);font:15px/1.55 Inter,system-ui,-apple-system,Segoe UI,sans-serif;display:grid;place-items:center;padding:24px}
+    .card{width:min(100%,440px);padding:30px;border:1px solid var(--line);border-radius:26px;background:#fffefa;box-shadow:0 20px 60px #223a2812}
+    .brand{display:flex;align-items:center;gap:11px;font-size:12px;font-weight:850;letter-spacing:.13em;color:var(--green)}
+    .mark{width:38px;height:38px;border-radius:13px;background:var(--green);display:grid;place-items:center;color:#fff;font-size:19px}
+    h1{font-size:30px;line-height:1.13;letter-spacing:-.04em;margin:28px 0 10px}
+    p{color:var(--muted);margin:0 0 22px}
+    button,.button{width:100%;border:0;border-radius:14px;padding:14px 16px;font:700 14px inherit;cursor:pointer;text-align:center;text-decoration:none;display:block}
+    .primary{background:var(--green);color:white}.secondary{background:var(--soft);color:var(--green)}
+    button:disabled{opacity:.55;cursor:wait}
+    .divider{height:1px;background:var(--line);margin:22px 0}
+    #telegramWidget{min-height:48px;display:flex;justify-content:center}
+    .status{font-size:13px;color:var(--muted);background:#f2f5ef;border-radius:13px;padding:13px 15px;margin-top:18px;overflow-wrap:anywhere}
+    .status.error{color:#8f392d;background:#f8e9e5}
+    .status.success{color:#245e39;background:#e8f2e7}
+    .hidden{display:none!important}
+    .tiny{font-size:12px;margin-top:18px;margin-bottom:0}
+    @media(max-width:420px){.card{padding:24px 20px;border-radius:22px}h1{font-size:27px}}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand"><div class="mark">N</div><span>NETTLE GROUP</span></div>
+    <h1>Вход в Admin</h1>
+    <p>Войди через свой профиль Nettle Verify. Доступ к панели получат только аккаунты с подтверждёнными правами администратора.</p>
+    <div id="currentSession" class="hidden">
+      <div id="currentName" class="status"></div>
+      <button id="continueButton" class="primary" type="button" style="margin-top:12px">Продолжить в приложение</button>
+      <button id="switchButton" class="secondary" type="button" style="margin-top:10px">Сменить аккаунт</button>
+      <div class="divider"></div>
+    </div>
+    <section id="loginOptions">
+      <button id="googleButton" class="secondary" type="button">Продолжить с Google</button>
+      <div class="divider"></div>
+      <div id="telegramWidget"></div>
+      <p class="tiny">Для текущего администратора используй Telegram-профиль Nettle Verify. Google-профиль без административных прав не получит доступ к панели.</p>
+    </section>
+    <div id="status" class="status">Проверяем защищённый сеанс…</div>
+  </main>
+  <script>
+    (() => {
+      "use strict";
+      const API="https://api.nettlegroup.space";
+      const params=new URLSearchParams(location.search);
+      const state=params.get("state")||"";
+      const challenge=params.get("challenge")||"";
+      const $=id=>document.getElementById(id);
+      let currentAdmin=false;
+      const valid= /^[A-Za-z0-9_-]{32,64}$/.test(state)&&/^[A-Za-z0-9_-]{43}$/.test(challenge);
+      function status(message,error=false,success=false){
+        const el=$("status");el.textContent=message;el.classList.toggle("error",error);el.classList.toggle("success",success);
+      }
+      async function api(path,body){
+        const response=await fetch(API+path,{
+          method:body===undefined?"GET":"POST",
+          credentials:"include",
+          cache:"no-store",
+          headers:body===undefined?{Accept:"application/json"}:{"Content-Type":"application/json",Accept:"application/json"},
+          body:body===undefined?undefined:JSON.stringify(body)
+        });
+        const data=await response.json().catch(()=>({}));
+        if(!response.ok)throw new Error(data.error||("HTTP "+response.status));
+        return data;
+      }
+      async function continueToApp(){
+        if(!valid){status("Не хватает параметров защищённого входа. Закрой приложение и начни вход заново.",true);return;}
+        $("continueButton").disabled=true;
+        status("Создаём одноразовый код входа…");
+        try{
+          const data=await api("/api/auth/admin/mobile-code",{state,codeChallenge:challenge});
+          location.href=data.deepLink;
+        }catch(error){
+          status(error.message==="admin_required"?"У этого профиля нет административных прав. Войди через Telegram-аккаунт администратора.":"Не удалось начать вход: "+error.message,true);
+          $("continueButton").disabled=false;
+        }
+      }
+      window.onTelegramAuth=async function(user){
+        if(!valid){status("Параметры входа устарели. Запусти вход в приложении ещё раз.",true);return;}
+        status("Проверяем подпись Telegram…");
+        try{
+          const data=await api("/api/auth/telegram",user);
+          if(!data.user?.isAdmin){
+            status("Telegram подтверждён, но у этого профиля нет административных прав.",true);
+            return;
+          }
+          $("currentName").textContent="Администратор: "+(data.user.displayName||data.user.username||"Nettle Verify");
+          $("currentSession").classList.remove("hidden");$("loginOptions").classList.add("hidden");
+          status("Вход подтверждён. Возвращаемся в приложение…",false,true);
+          await continueToApp();
+        }catch(error){
+          const messages={
+            admin_identity_link_requires_admin_session:"Сначала выйди из текущего профиля, затем войди через Telegram администратора.",
+            telegram_already_linked:"Этот Telegram уже привязан к другому профилю.",
+            telegram_signature_invalid_or_expired:"Telegram-подпись устарела. Повтори вход."
+          };
+          status(messages[error.message]||("Не удалось войти через Telegram: "+error.message),true);
+        }
+      };
+      $("continueButton").addEventListener("click",continueToApp);
+      $("switchButton").addEventListener("click",async()=>{
+        try{await api("/api/auth/logout",{});$("currentSession").classList.add("hidden");$("loginOptions").classList.remove("hidden");status("Сеанс завершён. Теперь войди через профиль администратора.");}
+        catch(error){status("Не удалось завершить сеанс: "+error.message,true);}
+      });
+      $("googleButton").addEventListener("click",()=>{
+        if(!valid){status("Параметры входа устарели. Запусти вход в приложении заново.",true);return;}
+        location.href=API+"/api/auth/google/start?"+new URLSearchParams({app:"nettlevpn_admin",state:state+"."+challenge}).toString();
+      });
+      function loadTelegramWidget(){
+        const script=document.createElement("script");script.src="https://telegram.org/js/telegram-widget.js?22";script.async=true;
+        script.setAttribute("data-telegram-login","Verify_NettleBOT");script.setAttribute("data-size","large");
+        script.setAttribute("data-userpic","false");script.setAttribute("data-request-access","write");
+        script.setAttribute("data-onauth","onTelegramAuth(user)");$("telegramWidget").appendChild(script);
+      }
+      async function boot(){
+        if(!valid){status("Неверные параметры входа. Закрой приложение и повтори вход.",true);$("loginOptions").classList.add("hidden");return;}
+        try{
+          const session=await api("/api/session");
+          if(session.authenticated&&session.user?.isAdmin){
+            currentAdmin=true;
+            $("currentName").textContent="Уже выполнен вход: "+(session.user.displayName||session.user.username||"Администратор");
+            $("currentSession").classList.remove("hidden");$("loginOptions").classList.add("hidden");
+            status("Административный профиль найден. Возвращаемся в приложение…",false,true);
+            await continueToApp();return;
+          }
+          if(session.authenticated&&!session.user?.isAdmin){
+            $("currentSession").classList.remove("hidden");
+            $("currentName").textContent="Сейчас открыт обычный профиль: "+(session.user.displayName||"без имени")+". Для входа в Admin нужен профиль администратора.";
+            $("continueButton").classList.add("hidden");
+            status("Сначала смени аккаунт на Telegram-профиль администратора.",true);
+          }else{
+            $("currentSession").classList.add("hidden");
+            status("Выбери способ входа через Nettle Verify.");
+          }
+        }catch(error){status("Не удалось проверить сеанс: "+error.message,true);}
+        loadTelegramWidget();
+      }
+      boot();
+    })();
+  </script>
+</body>
+</html>
