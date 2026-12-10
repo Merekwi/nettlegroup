@@ -384,6 +384,67 @@ jobs:
                   walletData.topupMode !== "manual") {
                 throw new Error("NettleVPN wallet API did not return a valid authenticated wallet");
               }
+              const supportStatusResponse = await fetch(customBase + "/api/support/status", {
+                headers: {
+                  Origin: vpnOrigin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                },
+              });
+              const supportStatusData = await supportStatusResponse.json();
+              if (supportStatusResponse.status !== 200 ||
+                  typeof supportStatusData.telegramLinked !== "boolean") {
+                throw new Error("NettleVPN support status endpoint failed");
+              }
+              const supportTicketsResponse = await fetch(customBase + "/api/support/tickets", {
+                headers: {
+                  Origin: vpnOrigin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                },
+              });
+              const supportTicketsData = await supportTicketsResponse.json();
+              if (supportTicketsResponse.status !== 200 || !Array.isArray(supportTicketsData.tickets)) {
+                throw new Error("NettleVPN support ticket list endpoint failed");
+              }
+              const promoValidationResponse = await fetch(customBase + "/api/store/promo/validate", {
+                method: "POST",
+                headers: {
+                  Origin: vpnOrigin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  serviceId: Number(storeData.products[0].id),
+                  deviceCount: 4,
+                  months: 1,
+                  code: "SMOKE_INVALID_PROMO_2026",
+                }),
+              });
+              const promoValidationData = await promoValidationResponse.json();
+              if (promoValidationResponse.status !== 400 ||
+                  promoValidationData.error !== "promo_code_invalid") {
+                throw new Error("NettleVPN server-side promo validation did not reject an unknown code");
+              }
+              const anonymousPromoAdmin = await fetch(customBase + "/api/admin/promocodes", {
+                headers: { Origin: vpnOrigin },
+              });
+              if (anonymousPromoAdmin.status !== 401) {
+                throw new Error("NettleVPN promo administration must reject anonymous requests");
+              }
+              const anonymousSupportAdmin = await fetch(customBase + "/api/admin/support/tickets", {
+                headers: { Origin: vpnOrigin },
+              });
+              if (anonymousSupportAdmin.status !== 401) {
+                throw new Error("NettleVPN support administration must reject anonymous requests");
+              }
+              const untrustedSupportWebhook = await fetch(customBase + "/api/telegram/support/webhook", {
+                method: "POST",
+                headers: { Origin: vpnOrigin, "Content-Type": "application/json" },
+                body: JSON.stringify({ update_id: 1, message: { text: "unauthorized" } }),
+              });
+              if (untrustedSupportWebhook.status !== 403) {
+                throw new Error("NettleVPN support Telegram webhook must require Telegram's secret header");
+              }
+
               const invalidTopupResponse = await fetch(customBase + "/api/wallet/topups", {
                 method: "POST",
                 headers: {
