@@ -3504,6 +3504,74 @@ async function main(req,res,forcedPath) {
   const u=await userFor(req);
   if (!u) return out(res,401,{error:"authentication_required"});
   if (path.startsWith("/api/admin/") && !u.is_admin) return out(res,403,{error:"admin_required"});
+  if(path==="/api/admin/support/ai-test"&&req.method==="POST") {
+    const apiKey=process.env.OPENROUTER_API_KEY;
+    if(!apiKey)return out(res,503,{ok:false,error:"openrouter_key_missing"});
+    let quota=null;
+    try {
+      const keyResponse=await fetch("https://openrouter.ai/api/v1/key",{
+        headers:{Authorization:"Bearer "+apiKey,Accept:"application/json"},
+        signal:AbortSignal.timeout(8000)
+      });
+      const keyData=await keyResponse.json().catch(()=>({}));
+      quota=keyData.data?.free_model_daily_requests||keyData.free_model_daily_requests||null;
+    } catch(error) {
+      console.error("NettleVPN OpenRouter quota check failed:",String(error.message||error).slice(0,160));
+    }
+    if(quota&&Number(quota.remaining)<=0) {
+      return out(res,429,{ok:false,error:"openrouter_free_daily_limit",quota});
+    }
+    const candidates=[...new Set(["meta/muse-ember-1.1:free",process.env.OPENROUTER_MODEL||"google/gemma-4-31b-it:free","openrouter/free"])];
+    const failures=[];
+    for(const modelId of candidates) {
+      try {
+        const response=await fetch("https://openrouter.ai/api/v1/chat/completions",{
+          method:"POST",
+          headers:{
+            Authorization:"Bearer "+apiKey,
+            "Content-Type":"application/json",
+            "HTTP-Referer":VPN_ORIGIN,
+            "X-Title":"NettleVPN Support Diagnostics"
+          },
+          body:JSON.stringify({
+            model:modelId,
+            temperature:0.1,
+            max_tokens:400,
+            reasoning:{effort:"low",exclude:true},
+            messages:[{role:"user",content:"Ответь ровно одной короткой фразой: NettleVPN AI работает."}]
+          }),
+          signal:AbortSignal.timeout(20000)
+        });
+        if(!response.ok) {
+          const detail=await response.text().catch(()=>"");
+          let err={};try{err=JSON.parse(detail).error||{}}catch(_){}
+          const limitSource=err.metadata?.limit_source||"";
+          failures.push(modelId+": HTTP "+response.status+" "+String(err.message||err.code||"").slice(0,180)+(limitSource?" limit="+limitSource:""));
+          if(limitSource==="openrouter_free_tier_daily"||limitSource==="openrouter_free_tier_per_minute")break;
+          continue;
+        }
+        const data=await response.json();
+        const choice=data.choices?.[0];
+        const raw=choice?.message?.content;
+        const content=Array.isArray(raw)?raw.map(x=>typeof x==="string"?x:(x?.text||"")).join("\n"):typeof raw==="string"?raw:"";
+        if(data.error||choice?.error||!content.trim()) {
+          failures.push(modelId+": empty response finish="+String(choice?.finish_reason||"unknown")+" id="+String(data.id||"unknown"));
+          continue;
+        }
+        return out(res,200,{
+          ok:true,
+          model:data.model||modelId,
+          provider:data.provider||null,
+          response:content.slice(0,240),
+          generationId:data.id||null,
+          quota
+        });
+      } catch(error) {
+        failures.push(modelId+": "+String(error.message||error).slice(0,180));
+      }
+    }
+    return out(res,503,{ok:false,error:"openrouter_models_unavailable",details:failures.slice(0,3),quota});
+  }
   if(path==="/api/store/promo/validate"&&req.method==="POST") {
     if(!sameOrigin(req))return out(res,403,{error:"origin_check_failed"});
     const d=await readBody(req),serviceId=Number(d.serviceId),deviceCount=Number(d.deviceCount),months=Number(d.months);
