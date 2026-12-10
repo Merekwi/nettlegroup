@@ -3682,7 +3682,16 @@ async function main(req,res,forcedPath) {
     return out(res,200,{configured:!!result.rowCount,username:result.rows[0]?.bot_username||"",webhookRegisteredAt:result.rows[0]?.webhook_registered_at||null});
   }
   if(path==="/api/admin/support/bot"&&req.method==="POST") {
-    const d=await readBody(req),token=txt(d.botToken,200),username=txt(d.botUsername,64).replace(/^@/,"");
+    const d=await readBody(req);
+    let token=txt(d.botToken,200);
+    const username=txt(d.botUsername,64).replace(/^@/,"");
+    if(!token) {
+      const current=await pool.query("SELECT bot_username,token_ciphertext,token_iv,token_tag FROM public.vpn_support_bot_config WHERE id=1");
+      if(!current.rowCount||current.rows[0].bot_username.toLowerCase()!==username.toLowerCase())
+        return out(res,400,{error:"support_bot_credentials_required"});
+      try { token=decryptSupportBotToken(current.rows[0]); }
+      catch (_) { return out(res,500,{error:"support_bot_token_unavailable"}); }
+    }
     if(!/^[0-9]{5,20}:[A-Za-z0-9_-]{20,}$/.test(token)||! /^[A-Za-z0-9_]{5,32}$/.test(username))
       return out(res,400,{error:"support_bot_credentials_invalid"});
     const webhookSecret=crypto.randomBytes(32).toString("base64url");
