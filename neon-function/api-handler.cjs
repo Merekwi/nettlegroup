@@ -3175,6 +3175,14 @@ async function main(req,res,forcedPath) {
       }
 
       const providerExpiry=grant.expires_at;
+      const registered=await c.query(
+        "SELECT id FROM public.vpn_subscription_devices WHERE service_grant_id=$1 AND status='active' ORDER BY last_seen_at DESC,first_seen_at DESC FOR UPDATE",
+        [grant.id]
+      );
+      if(registered.rowCount>deviceCount) {
+        await c.query("ROLLBACK"); transactionStarted=false;
+        return out(res,409,{error:"device_limit_below_current",devicesUsed:registered.rowCount,selectedLimit:deviceCount});
+      }
       const credentials=await c.query(
         "SELECT id,device_name,provider_username,device_key,status FROM public.vpn_devices WHERE service_grant_id=$1 AND status='active' ORDER BY created_at ASC FOR UPDATE",
         [grant.id]
@@ -3211,17 +3219,6 @@ async function main(req,res,forcedPath) {
         sharedCredential=inserted.rows[0];
       }
 
-      // When the subscription is reduced, keep the most recently seen devices and free older slots.
-      const registered=await c.query(
-        "SELECT id FROM public.vpn_subscription_devices WHERE service_grant_id=$1 AND status='active' ORDER BY last_seen_at DESC,first_seen_at DESC FOR UPDATE",
-        [grant.id]
-      );
-      for(const item of registered.rows.slice(deviceCount)) {
-        await c.query(
-          "UPDATE public.vpn_subscription_devices SET status='revoked',revoked_at=now() WHERE id=$1",
-          [item.id]
-        );
-      }
 
       const updatedWallet=await c.query(
         "UPDATE public.wallet_accounts SET balance_kopecks=balance_kopecks-$2,updated_at=now() WHERE user_id=$1 RETURNING balance_kopecks",
