@@ -58,10 +58,10 @@ jobs:
 
       # Google-only sign-in and stable Nettle user IDs are supported by the deployed app bridges.
       - name: Validate backend syntax
-        run: node --check neon-function/api-handler.cjs && node --check neon-function/minister-balance.cjs && node --check neon-function/war-engine.cjs
+        run: node --check neon-function/api-handler.cjs && node --check neon-function/minister-balance.cjs && node --check neon-function/war-engine.cjs && node --check neon-function/subscription-pricing.cjs
 
       - name: Test date, minister and military simulation rules
-        run: node --test neon-function/date-utils.test.cjs neon-function/minister-balance.test.cjs neon-function/war-engine.test.cjs
+        run: node --test neon-function/date-utils.test.cjs neon-function/minister-balance.test.cjs neon-function/war-engine.test.cjs neon-function/subscription-pricing.test.cjs
 
       - name: Install official Neon CLI binary
         shell: bash
