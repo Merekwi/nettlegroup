@@ -710,7 +710,7 @@ async function sendAdminPushNotification(ticketId,userId) {
         token:row.fcm_token,
         notification:{title:"Новое сообщение в поддержке",body:"Обращение "+ticket.rows[0].ticket_code+" · "+String(ticket.rows[0].subject||"Поддержка").slice(0,90)},
         data:{type:"support_message",ticketId:String(ticketId),ticketCode:String(ticket.rows[0].ticket_code)},
-        android:{priority:"HIGH",notification:{channel_id:"support_messages",sound:"default"}}
+        android:{priority:"HIGH",notification:{channel_id:"support_messages",sound:"default",click_action:"space.nettlegroup.vpnadmin.OPEN_SUPPORT"}}
       }}),
       signal:AbortSignal.timeout(12000)
     });
@@ -4115,15 +4115,15 @@ async function main(req,res,forcedPath) {
     try{account=JSON.parse(d.serviceAccountJson)}catch(_){return out(res,400,{error:"firebase_service_account_invalid_json"});}
     if(account.type!=="service_account"||account.project_id!==projectId||!account.client_email||!String(account.private_key||"").includes("PRIVATE KEY"))
       return out(res,400,{error:"firebase_service_account_invalid"});
+    cachedAdminFcmAccessToken=null;cachedAdminFcmAccessTokenExpiresAt=0;
+    try{await firebaseAdminAccessToken(account);}
+    catch(error){cachedAdminFcmAccessToken=null;cachedAdminFcmAccessTokenExpiresAt=0;return out(res,400,{error:"firebase_service_account_auth_failed",detail:String(error.message||error).slice(0,160)});}
     const encrypted=encryptAdminPushSecret(JSON.stringify(account));
     await pool.query(
       "INSERT INTO public.vpn_admin_push_config(id,project_id,service_account_ciphertext,service_account_iv,service_account_tag,updated_by,updated_at) VALUES(1,$1,$2,$3,$4,$5,now()) "+
       "ON CONFLICT(id) DO UPDATE SET project_id=EXCLUDED.project_id,service_account_ciphertext=EXCLUDED.service_account_ciphertext,service_account_iv=EXCLUDED.service_account_iv,service_account_tag=EXCLUDED.service_account_tag,updated_by=EXCLUDED.updated_by,updated_at=now()",
       [projectId,encrypted.ciphertext,encrypted.iv,encrypted.tag,u.id]
     );
-    cachedAdminFcmAccessToken=null;cachedAdminFcmAccessTokenExpiresAt=0;
-    try{await firebaseAdminAccessToken(account);}
-    catch(error){return out(res,400,{error:"firebase_service_account_auth_failed",detail:String(error.message||error).slice(0,160)});}
     return out(res,200,{ok:true,configured:true,projectId});
   }
   if(path==="/api/admin/promocodes"&&req.method==="GET") {
