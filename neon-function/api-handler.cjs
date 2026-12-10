@@ -277,6 +277,49 @@ async function deleteMarzbanVpnUser(panel, username) {
   return marzbanRequest(panel, "/api/user/" + encodeURIComponent(username), { method: "DELETE" });
 }
 
+function nettleSubscriptionKey() {
+  const root=process.env.SESSION_SECRET;
+  if(!root||root.length<32) throw new Error("SESSION_SECRET must be at least 32 characters");
+  return crypto.createHash("sha256").update("nettlevpn-hwid-subscription-v1:"+root).digest();
+}
+function subscriptionTokenForGrant(grantId) {
+  const id=String(grantId);
+  const signature=crypto.createHmac("sha256",nettleSubscriptionKey()).update("grant:"+id).digest("base64url");
+  return id+"."+signature;
+}
+function verifySubscriptionToken(token) {
+  const match=String(token||"").match(/^([1-9][0-9]{0,18})\.([A-Za-z0-9_-]{43})$/);
+  if(!match) return null;
+  const id=match[1];
+  const expected=crypto.createHmac("sha256",nettleSubscriptionKey()).update("grant:"+id).digest();
+  let actual;
+  try { actual=Buffer.from(match[2],"base64url"); } catch (_) { return null; }
+  if(actual.length!==expected.length||!crypto.timingSafeEqual(actual,expected)) return null;
+  return id;
+}
+function subscriptionUrlForGrant(grantId) {
+  return "https://api.nettlegroup.space/api/vpn/subscription/"+subscriptionTokenForGrant(grantId);
+}
+function hashSubscriptionHwid(value) {
+  return crypto.createHmac("sha256",nettleSubscriptionKey()).update("hwid:"+String(value)).digest("hex");
+}
+function subscriptionPricing(baseKopecks,deviceCount,months) {
+  const count=Number(deviceCount),term=Number(months),base=Number(baseKopecks);
+  if(!Number.isSafeInteger(base)||base<1||!Number.isInteger(count)||count<1||count>20||![1,3,6,12].includes(term)) return null;
+  const fixedCoefficients={1:0.60,2:0.78,3:0.92,4:1.00};
+  const deviceCoefficient=count<=4?fixedCoefficients[count]:1+(count-4)*0.18;
+  const monthly=Math.round(base*deviceCoefficient/100)*100;
+  const termCoefficients={1:1,3:0.92,6:0.85,12:0.75};
+  const total=Math.round(monthly*term*termCoefficients[term]/100)*100;
+  return {
+    priceKopecks:total,
+    monthlyPriceKopecks:monthly,
+    deviceCoefficient,
+    termCoefficient:termCoefficients[term],
+    totalDiscountPercent:Math.round((1-(monthly/base)*termCoefficients[term])*1000)/10
+  };
+}
+
 async function loadGoogleOAuthConfig() {
   const r=await pool.query("SELECT client_id,secret_ciphertext,secret_iv,secret_tag FROM public.google_oauth_settings WHERE id=1");
   if(r.rowCount)return {clientId:r.rows[0].client_id,clientSecret:decryptGoogleSecret(r.rows[0])};
