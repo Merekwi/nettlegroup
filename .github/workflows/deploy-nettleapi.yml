@@ -397,6 +397,24 @@ jobs:
               if (supportTicketsResponse.status !== 200 || !Array.isArray(supportTicketsData.tickets)) {
                 throw new Error("NettleVPN support ticket list endpoint failed");
               }
+
+              const supportAiTestResponse = await fetch(customBase + "/api/admin/support/ai-test", {
+                method: "POST",
+                headers: {
+                  Origin: vpnOrigin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({}),
+              });
+              const supportAiTestData = await supportAiTestResponse.json();
+              if (supportAiTestResponse.status === 200 && supportAiTestData.ok === true) {
+                console.log("NettleVPN support AI live test passed: " + supportAiTestData.model + " / " + (supportAiTestData.provider || "provider hidden"));
+              } else if (supportAiTestData.error === "openrouter_free_daily_limit") {
+                console.log("NettleVPN support AI is configured, but OpenRouter free daily quota is exhausted: " + JSON.stringify(supportAiTestData.quota));
+              } else {
+                throw new Error("NettleVPN support AI live test failed: HTTP " + supportAiTestResponse.status + " " + JSON.stringify(supportAiTestData));
+              }
               const promoValidationResponse = await fetch(customBase + "/api/store/promo/validate", {
                 method: "POST",
                 headers: {
