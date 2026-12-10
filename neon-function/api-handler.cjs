@@ -3460,24 +3460,39 @@ async function main(req,res,forcedPath) {
     } catch(e) { await c.query("ROLLBACK"); throw e; } finally { c.release(); }
   }
   if (path === "/api/admin/vpn/devices" && req.method === "GET") {
-    const r=await pool.query("SELECT d.id,d.user_id,d.device_name,d.location_slug,l.country_name,l.city,d.status,CASE WHEN d.status='revoked' THEN 'revoked' WHEN g.status<>'active' OR g.starts_at>now() OR (g.expires_at IS NOT NULL AND g.expires_at<=now()) THEN 'subscription_expired' ELSE 'active' END AS effective_status,d.created_at,d.revoked_at,u.display_name,u.email,u.telegram_id::text,u.telegram_username FROM public.vpn_devices d JOIN public.user_profiles u ON u.id=d.user_id JOIN public.vpn_locations l ON l.slug=d.location_slug JOIN public.service_grants g ON g.id=d.service_grant_id ORDER BY d.created_at DESC LIMIT 300");
+    const r=await pool.query(
+      "SELECT d.id,d.service_grant_id,d.device_model,d.device_os,d.os_version,d.status,d.first_seen_at,d.last_seen_at,d.revoked_at,g.device_limit,u.id AS user_id,u.display_name,u.email,u.telegram_id::text,u.telegram_username FROM public.vpn_subscription_devices d JOIN public.service_grants g ON g.id=d.service_grant_id JOIN public.user_profiles u ON u.id=g.user_id ORDER BY d.last_seen_at DESC LIMIT 500"
+    );
     return out(res,200,{devices:r.rows});
   }
   if (path === "/api/admin/vpn/devices/revoke" && req.method === "POST") {
-    const d=await readBody(req), deviceId=Number(d.deviceId);
-    if (!Number.isSafeInteger(deviceId)||deviceId<1) return out(res,400,{error:"device_id_required"});
-    const target=await pool.query("SELECT id,user_id,provider_username FROM public.vpn_devices WHERE id=$1 AND status='active'",[deviceId]);
-    if (!target.rowCount) return out(res,404,{error:"device_not_found_or_revoked"});
-    if (target.rows[0].provider_username) {
-      const panel=await loadVpnPanelConfig();
-      if (!panel) return out(res,503,{error:"vpn_provider_not_configured"});
-      try { await setMarzbanVpnUser(panel,target.rows[0].provider_username,null,"disabled"); }
-      catch (error) { return out(res,502,{error:error.message.startsWith("vpn_panel_")?error.message:"vpn_panel_revoke_failed"}); }
-    }
-    const r=await pool.query("UPDATE public.vpn_devices SET status='revoked',revoked_at=now(),updated_at=now() WHERE id=$1 AND status='active' RETURNING id,user_id,status,revoked_at",[deviceId]);
-    if (!r.rowCount) return out(res,409,{error:"device_state_changed"});
-    await pool.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'vpn_device_revoked','vpn_device',$2,$3::jsonb)",[u.id,String(deviceId),JSON.stringify({targetUserId:r.rows[0].user_id})]);
-    return out(res,200,{device:r.rows[0]});
+    const d=await readBody(req),deviceId=Number(d.deviceId);
+    if(!Number.isSafeInteger(deviceId)||deviceId<1) return out(res,400,{error:"device_id_required"});
+    const target=await pool.query("SELECT id,user_id,service_grant_id FROM public.vpn_subscription_devices WHERE id=$1 AND status='active'",[deviceId]);
+    if(!target.rowCount) return out(res,404,{error:"subscription_device_not_found"});
+    const c=await pool.connect();
+    try {
+      await c.query("BEGIN");
+      const item=target.rows[0];
+      await c.query("SELECT pg_advisory_xact_lock($1::bigint)",[String(item.service_grant_id)]);
+      const revoked=await c.query(
+        "UPDATE public.vpn_subscription_devices SET status='revoked',revoked_at=now() WHERE id=$1 AND status='active' RETURNING id,status,revoked_at",
+        [deviceId]
+      );
+      if(!revoked.rowCount) {
+        await c.query("ROLLBACK");
+        return out(res,409,{error:"subscription_device_state_changed"});
+      }
+      await c.query(
+        "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'vpn_subscription_device_revoked','vpn_subscription_device',$2,$3::jsonb)",
+        [u.id,String(deviceId),JSON.stringify({targetUserId:item.user_id,grantId:item.service_grant_id})]
+      );
+      await c.query("COMMIT");
+      return out(res,200,{device:revoked.rows[0]});
+    } catch(error) {
+      try { await c.query("ROLLBACK"); } catch (_) {}
+      throw error;
+    } finally { c.release(); }
   }
   if (path === "/api/admin/grants/revoke" && req.method === "POST") {
     const d=await readBody(req), grantId=Number(d.grantId);
