@@ -720,7 +720,7 @@ async function supportAssistantRespond({ticketId,userId,userText,source="web",te
             "X-Title":"NettleVPN Support"
           },
           body:JSON.stringify({
-            model,temperature:0.2,max_tokens:650,response_format:{type:"json_object"},
+            models:[model,"openrouter/free"],temperature:0.2,max_tokens:650,response_format:{type:"json_object"},
             messages:[
               {role:"system",content:
                 "Ты AI-помощник первой линии поддержки NettleVPN. Отвечай только по-русски, коротко, спокойно и конкретно. "+
@@ -740,7 +740,7 @@ async function supportAssistantRespond({ticketId,userId,userText,source="web",te
           }),
           signal:AbortSignal.timeout(18000)
         });
-        if(!response.ok)throw new Error("OpenRouter HTTP "+response.status);
+        if(!response.ok) { const detail=await response.text().catch(()=>""); let reason=""; try { const parsedError=JSON.parse(detail); reason=parsedError?.error?.metadata?.provider_code||parsedError?.error?.code||parsedError?.error?.message||""; } catch(_) {} const retryAfter=response.headers.get("retry-after"); const remaining=response.headers.get("x-ratelimit-remaining"); throw new Error("OpenRouter HTTP "+response.status+(reason?" ("+String(reason).slice(0,160)+")":"")+(retryAfter?" retry-after="+retryAfter:"")+(remaining?" remaining="+remaining:"")); }
         const payload=await response.json();
         const content=payload.choices&&payload.choices[0]&&payload.choices[0].message&&payload.choices[0].message.content;
         if(!content)throw new Error("OpenRouter empty response");
