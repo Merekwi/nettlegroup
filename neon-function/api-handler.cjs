@@ -2954,6 +2954,101 @@ async function main(req,res,forcedPath) {
     }
   }
 
+  const happSubscriptionMatch=path.match(/^\/api\/vpn\/subscription\/([^/]+)$/);
+  if (happSubscriptionMatch) {
+    if (req.method!=="GET") return out(res,405,{error:"method_not_allowed"});
+    const grantId=verifySubscriptionToken(happSubscriptionMatch[1]);
+    const hwid=String(req.headers["x-hwid"]||"").trim();
+    const sendSubscriptionText=(status,body,extraHeaders={})=>{
+      res.statusCode=status;
+      res.setHeader("Content-Type","text/plain; charset=utf-8");
+      res.setHeader("Cache-Control","no-store, max-age=0");
+      res.setHeader("subscription-always-hwid-enable","1");
+      res.setHeader("x-hwid-active","true");
+      for(const [name,value] of Object.entries(extraHeaders)) res.setHeader(name,value);
+      return res.end(body);
+    };
+    if(!grantId) return sendSubscriptionText(404,"#announce: Subscription link is invalid or expired\n");
+    if(!/^[A-Za-z0-9=-]{10,64}$/.test(hwid)) {
+      return sendSubscriptionText(404,"#announce: Happ did not provide a valid device ID. Enable HWID in Happ settings.\n",{
+        "x-hwid-not-supported":"true"
+      });
+    }
+    const c=await pool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("SELECT pg_advisory_xact_lock($1::bigint)",[grantId]);
+      const grantResult=await c.query(
+        "SELECT id,expires_at,device_limit,status FROM public.service_grants WHERE id=$1 AND status='active' AND starts_at<=now() AND (expires_at IS NULL OR expires_at>now()) FOR UPDATE",
+        [grantId]
+      );
+      if(!grantResult.rowCount) {
+        await c.query("ROLLBACK");
+        return sendSubscriptionText(410,"#announce: NettleVPN subscription has expired or is inactive.\n");
+      }
+      const grant=grantResult.rows[0];
+      const hwidHash=hashSubscriptionHwid(hwid);
+      const existing=await c.query(
+        "SELECT id,status FROM public.vpn_subscription_devices WHERE service_grant_id=$1 AND hwid_hash=$2 FOR UPDATE",
+        [grantId,hwidHash]
+      );
+      if(existing.rowCount && existing.rows[0].status==="revoked") {
+        await c.query("ROLLBACK");
+        return sendSubscriptionText(403,"#announce: This device was removed from the subscription. Contact the account owner.\n",{
+          "x-hwid-device-revoked":"true"
+        });
+      }
+      const deviceModel=txt(req.headers["x-device-model"]||"",160);
+      const deviceOs=txt(req.headers["x-device-os"]||"",60);
+      const osVersion=txt(req.headers["x-ver-os"]||"",60);
+      const userAgent=txt(req.headers["user-agent"]||"",240);
+      if(existing.rowCount) {
+        await c.query(
+          "UPDATE public.vpn_subscription_devices SET device_model=COALESCE(NULLIF($3,''),device_model),device_os=COALESCE(NULLIF($4,''),device_os),os_version=COALESCE(NULLIF($5,''),os_version),user_agent=COALESCE(NULLIF($6,''),user_agent),last_seen_at=now() WHERE id=$1 AND service_grant_id=$2",
+          [existing.rows[0].id,grantId,deviceModel,deviceOs,osVersion,userAgent]
+        );
+      } else {
+        const used=await c.query(
+          "SELECT count(*)::int AS active_count FROM public.vpn_subscription_devices WHERE service_grant_id=$1 AND status='active'",
+          [grantId]
+        );
+        const limit=Number(grant.device_limit||1);
+        if(Number(used.rows[0].active_count)>=limit) {
+          await c.query("ROLLBACK");
+          return sendSubscriptionText(403,"#announce: Device limit reached. Remove an unused device in your NettleVPN account to connect this one.\n",{
+            "x-hwid-max-devices-reached":"true",
+            "x-hwid-limit":String(limit)
+          });
+        }
+        await c.query(
+          "INSERT INTO public.vpn_subscription_devices(service_grant_id,hwid_hash,device_model,device_os,os_version,user_agent) VALUES($1,$2,$3,$4,$5,$6)",
+          [grantId,hwidHash,deviceModel,deviceOs,osVersion,userAgent]
+        );
+      }
+      const credential=await c.query(
+        "SELECT device_key FROM public.vpn_devices WHERE service_grant_id=$1 AND status='active' AND provider_username IS NOT NULL AND device_key LIKE 'vless://%' ORDER BY created_at ASC LIMIT 1",
+        [grantId]
+      );
+      if(!credential.rowCount) {
+        await c.query("ROLLBACK");
+        return sendSubscriptionText(503,"#announce: NettleVPN server is not ready yet.\n");
+      }
+      await c.query("COMMIT");
+      const expire=grant.expires_at?Math.floor(new Date(grant.expires_at).getTime()/1000):0;
+      res.statusCode=200;
+      res.setHeader("Content-Type","text/plain; charset=utf-8");
+      res.setHeader("Cache-Control","no-store, max-age=0");
+      res.setHeader("subscription-always-hwid-enable","1");
+      res.setHeader("profile-title","NettleVPN");
+      res.setHeader("x-hwid-active","true");
+      res.setHeader("subscription-userinfo","upload=0; download=0; total=0; expire="+expire);
+      return res.end("#profile-title: NettleVPN\n#subscription-always-hwid-enable: 1\n"+credential.rows[0].device_key+"\n");
+    } catch(error) {
+      try { await c.query("ROLLBACK"); } catch (_) {}
+      throw error;
+    } finally { c.release(); }
+  }
+
   if (path === "/api/store/products" && req.method === "GET") {
     const [services,locations,panel] = await Promise.all([
       pool.query("SELECT id,slug,title,description,price_label,price_kopecks,duration_days FROM public.service_catalog WHERE is_active=true AND price_kopecks>0 ORDER BY sort_order,id"),
