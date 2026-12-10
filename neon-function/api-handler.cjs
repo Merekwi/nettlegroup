@@ -720,7 +720,7 @@ async function supportAssistantRespond({ticketId,userId,userText,source="web",te
             "X-Title":"NettleVPN Support"
           },
           body:JSON.stringify({
-            models:[model,"openrouter/free"],temperature:0.2,max_tokens:650,
+            models:["meta/muse-ember-1.1:free",model,"openrouter/free"],temperature:0.2,max_tokens:1600,reasoning:{effort:"low",exclude:true},
             messages:[
               {role:"system",content:
                 "Ты AI-помощник первой линии поддержки NettleVPN. Отвечай только по-русски, коротко, спокойно и конкретно. "+
