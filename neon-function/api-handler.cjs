@@ -3152,7 +3152,8 @@ async function main(req,res,forcedPath) {
       if (!location.rowCount) { await c.query("ROLLBACK"); transactionStarted=false; return out(res,404,{error:"location_not_found"}); }
       if (!location.rows[0].is_connectable) { await c.query("ROLLBACK"); transactionStarted=false; return out(res,503,{error:"vpn_location_not_ready"}); }
       const count=await c.query("SELECT count(*)::int AS active_count FROM public.vpn_devices d JOIN public.service_grants g ON g.id=d.service_grant_id WHERE d.user_id=$1 AND d.status='active' AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now())",[u.id]);
-      const deviceLimit=Number(grant.rows[0].device_limit||4);\n      if (Number(count.rows[0].active_count)>=deviceLimit) { await c.query("ROLLBACK"); transactionStarted=false; return out(res,409,{error:"device_limit_reached",deviceLimit}); }
+      const deviceLimit=Number(grant.rows[0].device_limit||4);
+      if (Number(count.rows[0].active_count)>=deviceLimit) { await c.query("ROLLBACK"); transactionStarted=false; return out(res,409,{error:"device_limit_reached",deviceLimit}); }
       providerUser=await createMarzbanVpnUser(panel,u.id,grant.rows[0].expires_at,deviceName);
       const created=await c.query(
         "INSERT INTO public.vpn_devices(user_id,service_grant_id,location_slug,device_name,device_key,provider_username,status) VALUES($1,$2,$3,$4,$5,$6,'active') RETURNING id,device_name,location_slug,device_key,status,created_at",
