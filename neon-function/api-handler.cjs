@@ -625,6 +625,16 @@ async function supportBotSend(token,chatId,message,replyMarkup) {
   if(replyMarkup)payload.reply_markup=replyMarkup;
   return supportBotRequest(token,"sendMessage",payload);
 }
+async function createAdminMobileAuthCode(userId,state,challenge) {
+  const code=crypto.randomBytes(32).toString("base64url");
+  const codeHash=crypto.createHash("sha256").update(code).digest("hex");
+  await pool.query(
+    "INSERT INTO public.vpn_admin_mobile_auth_codes(code_hash,user_id,code_challenge,app_state,expires_at) VALUES($1,$2,$3,$4,now()+interval '90 seconds')",
+    [codeHash,userId,challenge,state]
+  );
+  return code;
+}
+
 async function supportAssistantRespond({ticketId,userId,userText,source="web",telegramChatId=null,botConfig=null}) {
   const message=String(userText||"").trim().slice(0,4000);
   const asksHuman=/(оператор|жив(ого|ой) человека|человек(а)? из поддержки|сотрудник(а)?|менеджер(а)?|специалист(а)?)/i.test(message);
