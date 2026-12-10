@@ -3201,10 +3201,6 @@ async function main(req,res,forcedPath) {
     const r=await pool.query("SELECT id,slug,title,description,price_label,duration_days FROM public.service_catalog WHERE is_active=true ORDER BY sort_order,id");
     return out(res,200,{services:r.rows});
   }
-  if (path === "/api/payment-methods" && req.method === "GET") {
-    const r=await pool.query("SELECT id,title,instructions,payment_details FROM public.payment_methods WHERE is_active=true ORDER BY sort_order,id");
-    return out(res,200,{paymentMethods:r.rows});
-  }
   const u=await userFor(req);
   if (!u) return out(res,401,{error:"authentication_required"});
   if (path.startsWith("/api/admin/") && !u.is_admin) return out(res,403,{error:"admin_required"});
@@ -3284,21 +3280,18 @@ async function main(req,res,forcedPath) {
   }
   if (path === "/api/wallet" && req.method === "GET") {
     await pool.query("INSERT INTO public.wallet_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",[u.id]);
-    const [account,transactions,topups]=await Promise.all([
+    const [account,transactions]=await Promise.all([
       pool.query("SELECT balance_kopecks FROM public.wallet_accounts WHERE user_id=$1",[u.id]),
-      pool.query("SELECT id,amount_kopecks,balance_after_kopecks,transaction_type,description,created_at FROM public.wallet_transactions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20",[u.id]),
-      pool.query("SELECT id,order_code,amount_kopecks,status,admin_comment,created_at FROM public.wallet_topups WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10",[u.id])
+      pool.query("SELECT id,amount_kopecks,balance_after_kopecks,transaction_type,description,created_at FROM public.wallet_transactions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20",[u.id])
     ]);
-    return out(res,200,{balanceKopecks:account.rows[0]?.balance_kopecks||"0",transactions:transactions.rows,topups:topups.rows,topupMode:"manual"});
+    return out(res,200,{balanceKopecks:account.rows[0]?.balance_kopecks||"0",transactions:transactions.rows,topupMode:"sbp"});
   }
-  if (path === "/api/wallet/topups" && req.method === "POST") {
+  if (path === "/api/wallet/sbp-payments" && req.method === "POST") {
     if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
     const d=await readBody(req),amountRub=Number(d.amountRub);
-    if (!Number.isSafeInteger(amountRub)||amountRub<100||amountRub>50000) return out(res,400,{error:"topup_amount_must_be_100_to_50000"});
-    await pool.query("INSERT INTO public.wallet_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",[u.id]);
-    const code="NW-"+crypto.randomBytes(6).toString("hex").toUpperCase();
-    const r=await pool.query("INSERT INTO public.wallet_topups(order_code,user_id,amount_kopecks,user_comment) VALUES($1,$2,$3,$4) RETURNING id,order_code,amount_kopecks,status,created_at",[code,u.id,amountRub*100,txt(d.comment,500)]);
-    return out(res,201,{topup:r.rows[0],notice:"Заявка на пополнение создана. Баланс изменится после проверки поступления платежа администратором."});
+    if (!Number.isSafeInteger(amountRub)||amountRub<100||amountRub>50000)
+      return out(res,400,{error:"topup_amount_must_be_100_to_50000"});
+    return out(res,503,{error:"sbp_provider_not_configured"});
   }
   if (path === "/api/store/purchase" && req.method === "POST") {
     if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
@@ -3557,31 +3550,6 @@ async function main(req,res,forcedPath) {
       throw error;
     } finally { c.release(); }
   }
-  if (path === "/api/tickets" && req.method === "GET") {
-    const r=u.is_admin
-      ? await pool.query("SELECT t.id,t.order_code,t.amount_label,t.payment_reference,t.user_comment,t.status,t.admin_comment,t.created_at,u.telegram_id::text,u.telegram_username,u.display_name,s.title AS service_title,p.title AS payment_method FROM public.payment_tickets t JOIN public.user_profiles u ON u.id=t.user_id LEFT JOIN public.service_catalog s ON s.id=t.service_id LEFT JOIN public.payment_methods p ON p.id=t.payment_method_id ORDER BY t.created_at DESC LIMIT 200")
-      : await pool.query("SELECT t.id,t.order_code,t.amount_label,t.payment_reference,t.user_comment,t.status,t.admin_comment,t.created_at,s.title AS service_title,p.title AS payment_method FROM public.payment_tickets t LEFT JOIN public.service_catalog s ON s.id=t.service_id LEFT JOIN public.payment_methods p ON p.id=t.payment_method_id WHERE t.user_id=$1 ORDER BY t.created_at DESC LIMIT 100",[u.id]);
-    return out(res,200,{tickets:r.rows});
-  }
-  if (path === "/api/tickets" && req.method === "POST") {
-    if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
-    const d=await readBody(req), sid=Number(d.serviceId), mid=Number(d.paymentMethodId);
-    if (!Number.isSafeInteger(sid)||sid<1||!Number.isSafeInteger(mid)||mid<1) return out(res,400,{error:"service_and_payment_method_required"});
-    const s=await pool.query("SELECT id,price_label FROM public.service_catalog WHERE id=$1 AND is_active=true",[sid]);
-    const m=await pool.query("SELECT id FROM public.payment_methods WHERE id=$1 AND is_active=true",[mid]);
-    if (!s.rowCount||!m.rowCount) return out(res,400,{error:"service_or_payment_method_unavailable"});
-    const code="NG-"+crypto.randomBytes(6).toString("hex").toUpperCase();
-    const r=await pool.query("INSERT INTO public.payment_tickets(order_code,user_id,service_id,payment_method_id,amount_label,user_comment) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,order_code,status,amount_label,created_at",[code,u.id,sid,mid,s.rows[0].price_label,txt(d.comment,1000)]);
-    return out(res,201,{ticket:r.rows[0]});
-  }
-  if (path === "/api/ticket-paid" && req.method === "POST") {
-    if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
-    const d=await readBody(req), ticketId=Number(d.ticketId);
-    if (!Number.isSafeInteger(ticketId)||ticketId<1) return out(res,400,{error:"ticket_id_required"});
-    const r=await pool.query("UPDATE public.payment_tickets SET status='paid_submitted',payment_reference=$1,updated_at=now() WHERE id=$2 AND user_id=$3 AND status='awaiting_payment' RETURNING id,order_code,status",[txt(d.paymentReference,300),ticketId,u.id]);
-    if (!r.rowCount) return out(res,409,{error:"ticket_not_found_or_not_awaiting_payment"});
-    return out(res,200,{ticket:r.rows[0],notice:"Заявка отправлена администратору; оплата ещё не подтверждена."});
-  }
   if (!u.is_admin) return out(res,403,{error:"admin_required"});
   if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
   if(path==="/api/admin/promocodes"&&req.method==="GET") {
@@ -3713,33 +3681,6 @@ async function main(req,res,forcedPath) {
       [username,encrypted.ciphertext,encrypted.iv,encrypted.tag,hash,u.id]);
     return out(res,200,{configured:true,username,webhookRegistered:true});
   }
-  if (path === "/api/admin/ticket-decision" && req.method === "POST") {
-    const d=await readBody(req), decision=d.decision, comment=txt(d.comment,1000), ticketId=Number(d.ticketId);
-    if (!Number.isSafeInteger(ticketId)||ticketId<1) return out(res,400,{error:"ticket_id_required"});
-    if (!["approved","rejected"].includes(decision)) return out(res,400,{error:"invalid_decision"});
-    if (decision==="rejected"&&!comment) return out(res,400,{error:"rejection_comment_required"});
-    const c=await pool.connect();
-    try {
-      await c.query("BEGIN");
-      const t=await c.query("SELECT * FROM public.payment_tickets WHERE id=$1 FOR UPDATE",[ticketId]);
-      if (!t.rowCount) { await c.query("ROLLBACK"); return out(res,404,{error:"ticket_not_found"}); }
-      const row=t.rows[0];
-      if (row.status!=="paid_submitted") { await c.query("ROLLBACK"); return out(res,409,{error:"ticket_not_pending_review"}); }
-      const result=await c.query("UPDATE public.payment_tickets SET status=$1,admin_comment=$2,reviewed_by=$3,reviewed_at=now(),updated_at=now() WHERE id=$4 RETURNING id,order_code,status,admin_comment",[decision,comment,u.id,row.id]);
-      if (decision==="approved") {
-        const s=row.service_id ? await c.query("SELECT duration_days FROM public.service_catalog WHERE id=$1",[row.service_id]) : {rows:[]};
-        const days=s.rows.length?s.rows[0].duration_days:null;
-        const current=await c.query("SELECT id,expires_at FROM public.service_grants WHERE user_id=$1 AND status='active' AND starts_at<=now() AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at DESC NULLS FIRST,created_at DESC LIMIT 1 FOR UPDATE",[row.user_id]);
-        if (current.rowCount && current.rows[0].expires_at && days!==null) {
-          await c.query("UPDATE public.service_grants SET expires_at=GREATEST(expires_at,now())+($2::text||' days')::interval,ticket_id=$3,note=$4 WHERE id=$1",[current.rows[0].id,days,row.id,"Продлено по заказу "+row.order_code]);
-        } else if (!current.rowCount) {
-          await c.query("INSERT INTO public.service_grants(user_id,service_id,ticket_id,granted_by,starts_at,expires_at,status,note) VALUES($1,$2,$3,$4,now(),CASE WHEN $5::int IS NULL THEN NULL ELSE now()+($5::text||' days')::interval END,'active',$6)",[row.user_id,row.service_id,row.id,u.id,days,"Одобрено по заказу "+row.order_code]);
-        }
-      }
-      await c.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'payment_ticket',$3,$4::jsonb)",[u.id,"ticket_"+decision,String(row.id),JSON.stringify({orderCode:row.order_code,comment})]);
-      await c.query("COMMIT"); return out(res,200,{ticket:result.rows[0]});
-    } catch(e) { await c.query("ROLLBACK"); throw e; } finally { c.release(); }
-  }
   if (path === "/api/admin/services" && req.method === "POST") {
     const d=await readBody(req), slug=txt(d.slug,80).toLowerCase(), title=txt(d.title,160);
     const days=d.durationDays==null||d.durationDays===""?null:Number(d.durationDays);
@@ -3762,46 +3703,6 @@ async function main(req,res,forcedPath) {
     const r=await pool.query("UPDATE public.service_catalog SET title=COALESCE($1,title),description=COALESCE($2,description),price_label=COALESCE($3,price_label),duration_days=CASE WHEN $4 THEN $5 ELSE duration_days END,is_active=COALESCE($6,is_active),sort_order=COALESCE($7,sort_order),updated_at=now() WHERE id=$8 RETURNING *",[d.title==null?null:txt(d.title,160),d.description==null?null:txt(d.description,2000),d.priceLabel==null?null:txt(d.priceLabel,100),Object.prototype.hasOwnProperty.call(d,"durationDays"),d.durationDays==null||d.durationDays===""?null:Number(d.durationDays),typeof d.isActive==="boolean"?d.isActive:null,Number.isInteger(d.sortOrder)?d.sortOrder:null,serviceId]);
     if (!r.rowCount) return out(res,404,{error:"service_not_found"});
     return out(res,200,{service:r.rows[0]});
-  }
-  if (path === "/api/admin/payment-methods" && req.method === "POST") {
-    const d=await readBody(req), title=txt(d.title,160);
-    if (!title) return out(res,400,{error:"title_required"});
-    const r=await pool.query("INSERT INTO public.payment_methods(title,instructions,payment_details,is_active,sort_order) VALUES($1,$2,$3,$4,$5) RETURNING *",[title,txt(d.instructions,3000),txt(d.paymentDetails,1000),d.isActive!==false,Number.isInteger(d.sortOrder)?d.sortOrder:0]);
-    await pool.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'payment_method_created','payment_methods',$2,$3::jsonb)",[u.id,String(r.rows[0].id),JSON.stringify({title})]);
-    return out(res,201,{paymentMethod:r.rows[0]});
-  }
-  if (path === "/api/admin/payment-method-update" && req.method === "POST") {
-    const d=await readBody(req), methodId=Number(d.id);
-    if (!Number.isSafeInteger(methodId)||methodId<1) return out(res,400,{error:"payment_method_id_required"});
-    const r=await pool.query("UPDATE public.payment_methods SET title=COALESCE($1,title),instructions=COALESCE($2,instructions),payment_details=COALESCE($3,payment_details),is_active=COALESCE($4,is_active),sort_order=COALESCE($5,sort_order),updated_at=now() WHERE id=$6 RETURNING *",[d.title==null?null:txt(d.title,160),d.instructions==null?null:txt(d.instructions,3000),d.paymentDetails==null?null:txt(d.paymentDetails,1000),typeof d.isActive==="boolean"?d.isActive:null,Number.isInteger(d.sortOrder)?d.sortOrder:null,methodId]);
-    if (!r.rowCount) return out(res,404,{error:"payment_method_not_found"});
-    return out(res,200,{paymentMethod:r.rows[0]});
-  }
-  if (path === "/api/admin/wallet/topups" && req.method === "GET") {
-    const r=await pool.query("SELECT t.id,t.order_code,t.amount_kopecks,t.status,t.user_comment,t.admin_comment,t.created_at,u.id AS user_id,u.display_name,u.email,u.telegram_id::text,u.telegram_username FROM public.wallet_topups t JOIN public.user_profiles u ON u.id=t.user_id ORDER BY t.created_at DESC LIMIT 200");
-    return out(res,200,{topups:r.rows});
-  }
-  if (path === "/api/admin/wallet/topup-decision" && req.method === "POST") {
-    const d=await readBody(req),topupId=Number(d.topupId),decision=d.decision,comment=txt(d.comment,1000);
-    if (!Number.isSafeInteger(topupId)||topupId<1) return out(res,400,{error:"topup_id_required"});
-    if (!["approved","rejected"].includes(decision)) return out(res,400,{error:"invalid_decision"});
-    const c=await pool.connect();
-    try {
-      await c.query("BEGIN");
-      const topup=await c.query("SELECT * FROM public.wallet_topups WHERE id=$1 FOR UPDATE",[topupId]);
-      if (!topup.rowCount) { await c.query("ROLLBACK"); return out(res,404,{error:"topup_not_found"}); }
-      const row=topup.rows[0];
-      if (row.status!=="pending") { await c.query("ROLLBACK"); return out(res,409,{error:"topup_not_pending"}); }
-      const result=await c.query("UPDATE public.wallet_topups SET status=$1,admin_comment=$2,reviewed_by=$3,reviewed_at=now(),updated_at=now() WHERE id=$4 RETURNING id,order_code,amount_kopecks,status",[decision,comment,u.id,row.id]);
-      if (decision==="approved") {
-        await c.query("INSERT INTO public.wallet_accounts(user_id,balance_kopecks) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET balance_kopecks=public.wallet_accounts.balance_kopecks+EXCLUDED.balance_kopecks,updated_at=now()",[row.user_id,row.amount_kopecks]);
-        const account=await c.query("SELECT balance_kopecks FROM public.wallet_accounts WHERE user_id=$1",[row.user_id]);
-        await c.query("INSERT INTO public.wallet_transactions(user_id,amount_kopecks,balance_after_kopecks,transaction_type,reference_type,reference_id,description,created_by) VALUES($1,$2,$3,'topup','wallet_topup',$4,$5,$6)",[row.user_id,row.amount_kopecks,account.rows[0].balance_kopecks,row.id,"Пополнение по заявке "+row.order_code,u.id]);
-      }
-      await c.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'wallet_topup',$3,$4::jsonb)",[u.id,"wallet_topup_"+decision,String(row.id),JSON.stringify({orderCode:row.order_code,comment})]);
-      await c.query("COMMIT");
-      return out(res,200,{topup:result.rows[0]});
-    } catch(e) { await c.query("ROLLBACK"); throw e; } finally { c.release(); }
   }
   if (path === "/api/admin/vpn/devices" && req.method === "GET") {
     const r=await pool.query(
