@@ -3306,58 +3306,44 @@ async function main(req,res,forcedPath) {
     });
   }
   if (path === "/api/vpn/devices" && req.method === "POST") {
-    if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
-    const d=await readBody(req);
-    const locationSlug=txt(d.locationSlug||"nl-amsterdam",80);
-    const deviceName=txt(d.deviceName||"Моё устройство",80);
-    if (!/^[a-z0-9-]{2,80}$/.test(locationSlug)||!deviceName) return out(res,400,{error:"invalid_device_fields"});
-    const panel=await loadVpnPanelConfig();
-    if (!panel) return out(res,503,{error:"vpn_provider_not_configured"});
-    const c=await pool.connect();
-    let providerUser=null;
-    let transactionStarted=false;
-    try {
-      await c.query("BEGIN");
-      transactionStarted=true;
-      await c.query("SELECT pg_advisory_xact_lock($1::bigint)",[String(u.id)]);
-      const grant=await c.query("SELECT g.id,g.expires_at,g.device_limit FROM public.service_grants g WHERE g.user_id=$1 AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) ORDER BY g.expires_at DESC NULLS FIRST,g.created_at DESC LIMIT 1 FOR UPDATE",[u.id]);
-      if (!grant.rowCount) { await c.query("ROLLBACK"); transactionStarted=false; return out(res,403,{error:"active_subscription_required"}); }
-      const location=await c.query("SELECT slug,is_connectable FROM public.vpn_locations WHERE slug=$1 AND is_active=true",[locationSlug]);
-      if (!location.rowCount) { await c.query("ROLLBACK"); transactionStarted=false; return out(res,404,{error:"location_not_found"}); }
-      if (!location.rows[0].is_connectable) { await c.query("ROLLBACK"); transactionStarted=false; return out(res,503,{error:"vpn_location_not_ready"}); }
-      const count=await c.query("SELECT count(*)::int AS active_count FROM public.vpn_devices d JOIN public.service_grants g ON g.id=d.service_grant_id WHERE d.user_id=$1 AND d.status='active' AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now())",[u.id]);
-      const deviceLimit=Number(grant.rows[0].device_limit||4);
-      if (Number(count.rows[0].active_count)>=deviceLimit) { await c.query("ROLLBACK"); transactionStarted=false; return out(res,409,{error:"device_limit_reached",deviceLimit}); }
-      providerUser=await createMarzbanVpnUser(panel,u.id,grant.rows[0].expires_at,deviceName);
-      const created=await c.query(
-        "INSERT INTO public.vpn_devices(user_id,service_grant_id,location_slug,device_name,device_key,provider_username,status) VALUES($1,$2,$3,$4,$5,$6,'active') RETURNING id,device_name,location_slug,device_key,status,created_at",
-        [u.id,grant.rows[0].id,locationSlug,deviceName,providerUser.link,providerUser.username]
-      );
-      await c.query("COMMIT");
-      transactionStarted=false;
-      return out(res,201,{device:created.rows[0],connectable:true,format:"vless",notice:"VLESS-ключ создан. Скопируй его и импортируй в Happ."});
-    } catch(e) {
-      if (transactionStarted) { try { await c.query("ROLLBACK"); } catch (_) {} }
-      if (providerUser?.username) { try { await deleteMarzbanVpnUser(panel,providerUser.username); } catch (_) {} }
-      if (e.message && e.message.startsWith("vpn_panel_")) return out(res,502,{error:e.message});
-      throw e;
-    } finally { c.release(); }
+    return out(res,410,{error:"device_slots_are_registered_by_happ"});
   }
   if (path === "/api/vpn/devices/revoke" && req.method === "POST") {
+    return out(res,410,{error:"use_subscription_device_revoke"});
+  }
+  if (path === "/api/vpn/subscription-devices/revoke" && req.method === "POST") {
     if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
-    const d=await readBody(req), deviceId=Number(d.deviceId);
-    if (!Number.isSafeInteger(deviceId)||deviceId<1) return out(res,400,{error:"device_id_required"});
-    const target=await pool.query("SELECT id,provider_username FROM public.vpn_devices WHERE id=$1 AND user_id=$2 AND status='active'",[deviceId,u.id]);
-    if (!target.rowCount) return out(res,404,{error:"device_not_found_or_revoked"});
-    if (target.rows[0].provider_username) {
-      const panel=await loadVpnPanelConfig();
-      if (!panel) return out(res,503,{error:"vpn_provider_not_configured"});
-      try { await setMarzbanVpnUser(panel,target.rows[0].provider_username,null,"disabled"); }
-      catch (error) { return out(res,502,{error:error.message.startsWith("vpn_panel_")?error.message:"vpn_panel_revoke_failed"}); }
-    }
-    const r=await pool.query("UPDATE public.vpn_devices SET status='revoked',revoked_at=now(),updated_at=now() WHERE id=$1 AND user_id=$2 AND status='active' RETURNING id,status,revoked_at",[deviceId,u.id]);
-    if (!r.rowCount) return out(res,409,{error:"device_state_changed"});
-    return out(res,200,{device:r.rows[0]});
+    const d=await readBody(req);
+    const deviceId=Number(d.deviceId);
+    if(!Number.isSafeInteger(deviceId)||deviceId<1) return out(res,400,{error:"device_id_required"});
+    const target=await pool.query(
+      "SELECT d.id,d.service_grant_id FROM public.vpn_subscription_devices d JOIN public.service_grants g ON g.id=d.service_grant_id WHERE d.id=$1 AND g.user_id=$2 AND g.status='active' AND d.status='active'",
+      [deviceId,u.id]
+    );
+    if(!target.rowCount) return out(res,404,{error:"subscription_device_not_found"});
+    const c=await pool.connect();
+    try {
+      await c.query("BEGIN");
+      const grantId=target.rows[0].service_grant_id;
+      await c.query("SELECT pg_advisory_xact_lock($1::bigint)",[String(grantId)]);
+      const revoked=await c.query(
+        "UPDATE public.vpn_subscription_devices SET status='revoked',revoked_at=now() WHERE id=$1 AND service_grant_id=$2 AND status='active' RETURNING id,status,revoked_at",
+        [deviceId,grantId]
+      );
+      if(!revoked.rowCount) {
+        await c.query("ROLLBACK");
+        return out(res,409,{error:"subscription_device_state_changed"});
+      }
+      const used=await c.query(
+        "SELECT count(*)::int AS active_count FROM public.vpn_subscription_devices WHERE service_grant_id=$1 AND status='active'",
+        [grantId]
+      );
+      await c.query("COMMIT");
+      return out(res,200,{device:revoked.rows[0],devicesUsed:used.rows[0].active_count});
+    } catch(error) {
+      try { await c.query("ROLLBACK"); } catch (_) {}
+      throw error;
+    } finally { c.release(); }
   }
   if (path === "/api/tickets" && req.method === "GET") {
     const r=u.is_admin
