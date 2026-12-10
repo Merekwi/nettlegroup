@@ -3017,7 +3017,7 @@ async function main(req,res,forcedPath) {
           await c.query("ROLLBACK");
           return sendSubscriptionText(403,"#announce: Device limit reached. Remove an unused device in your NettleVPN account to connect this one.\n",{
             "x-hwid-max-devices-reached":"true",
-            "x-hwid-limit":String(limit)
+            "x-hwid-limit":"true"
           });
         }
         await c.query(
