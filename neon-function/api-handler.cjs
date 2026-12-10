@@ -3592,7 +3592,7 @@ async function main(req,res,forcedPath) {
   }
   if(path==="/api/admin/promocodes"&&req.method==="POST") {
     const d=await readBody(req);
-    let code=txt(d.code,32).toUpperCase().replace(/\\s+/g,"");
+    let code=txt(d.code,32).toUpperCase();
     if(!code)code="NETTLE"+crypto.randomBytes(3).toString("hex").toUpperCase();
     const type=d.discountType==="fixed"?"fixed":"percent",value=Number(d.discountValue);
     const maxUses=d.maxRedemptions==null||d.maxRedemptions===""?null:Number(d.maxRedemptions);
@@ -3683,7 +3683,7 @@ async function main(req,res,forcedPath) {
   }
   if(path==="/api/admin/support/bot"&&req.method==="POST") {
     const d=await readBody(req),token=txt(d.botToken,200),username=txt(d.botUsername,64).replace(/^@/,"");
-    if(!/^\\d{5,20}:[A-Za-z0-9_-]{20,}$/.test(token)||!/^ [A-Za-z0-9_]{5,32}$/.test(" "+username))
+    if(!/^[0-9]{5,20}:[A-Za-z0-9_-]{20,}$/.test(token)||! /^[A-Za-z0-9_]{5,32}$/.test(username))
       return out(res,400,{error:"support_bot_credentials_invalid"});
     const webhookSecret=crypto.randomBytes(32).toString("base64url");
     let me;
