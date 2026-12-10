@@ -625,7 +625,7 @@ async function supportAssistantRespond({ticketId,userId,userText,source="web",te
           reply="Срок подтверждения истёк или действие уже обработано. Если нужно, отправь новую просьбу.";
         } else {
           const target=await c.query(
-            "SELECT d.id,d.service_grant_id,d.device_model,d.device_os FROM public.vpn_subscription_devices d JOIN public.service_grants g ON g.id=d.service_grant_id WHERE d.id=$1 AND g.user_id=$2 AND g.status='active' AND d.status='active' FOR UPDATE OF d",
+            "SELECT d.id,d.service_grant_id,d.device_model,d.device_os FROM public.vpn_subscription_devices d JOIN public.service_grants g ON g.id=d.service_grant_id WHERE d.id=$1 AND g.user_id=$2 AND g.status='active' AND d.status='active'",
             [locked.rows[0].target_id,userId]
           );
           if(!target.rowCount) {
