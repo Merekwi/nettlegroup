@@ -1,6 +1,7 @@
 const crypto = require("node:crypto");
 const { Pool } = require("pg");
 const { isoDate } = require("./date-utils.cjs");
+const { subscriptionPricing } = require("./subscription-pricing.cjs");
 const { createMinisterProfile, calculateMonthlyTreasury } = require("./minister-balance.cjs");
 const {
   TECHNOLOGIES, SERVICE_LAWS, initializeMilitaryState, normalizeMilitaryState,
@@ -303,34 +304,6 @@ function subscriptionUrlForGrant(grantId) {
 function hashSubscriptionHwid(value) {
   return crypto.createHmac("sha256",nettleSubscriptionKey()).update("hwid:"+String(value)).digest("hex");
 }
-function subscriptionPricing(baseKopecks,deviceCount,months) {
-  const count=Number(deviceCount),term=Number(months),base=Number(baseKopecks);
-  if(!Number.isSafeInteger(base)||base<1||!Number.isInteger(count)||count<4||count>100||![1,3,6,12].includes(term)) return null;
-
-  // The catalogue price covers the first four devices. Every extra slot adds 25 RUB/month.
-  const extraDevicePriceKopecks=2500;
-  const undiscountedMonthly=base+Math.max(0,count-4)*extraDevicePriceKopecks;
-  const deviceCoefficient=count<=5?1:count<=9?0.95:count<=19?0.90:count<=49?0.85:0.80;
-  const monthly=Math.round(undiscountedMonthly*deviceCoefficient/100)*100;
-
-  const termCoefficients={1:1,3:0.92,6:0.85,12:0.75};
-  const termCoefficient=termCoefficients[term];
-  const total=Math.round(monthly*term*termCoefficient/100)*100;
-  const undiscountedTotal=undiscountedMonthly*term;
-  return {
-    priceKopecks:total,
-    monthlyPriceKopecks:monthly,
-    averageMonthlyKopecks:Math.round(total/term),
-    undiscountedMonthlyKopecks:undiscountedMonthly,
-    undiscountedTotalKopecks:undiscountedTotal,
-    savingsKopecks:Math.max(0,undiscountedTotal-total),
-    extraDevicePriceKopecks,
-    deviceCoefficient,
-    termCoefficient,
-    totalDiscountPercent:Math.round((1-total/undiscountedTotal)*1000)/10
-  };
-}
-
 async function loadGoogleOAuthConfig() {
   const r=await pool.query("SELECT client_id,secret_ciphertext,secret_iv,secret_tag FROM public.google_oauth_settings WHERE id=1");
   if(r.rowCount)return {clientId:r.rows[0].client_id,clientSecret:decryptGoogleSecret(r.rows[0])};
