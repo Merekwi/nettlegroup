@@ -3110,7 +3110,7 @@ async function main(req,res,forcedPath) {
     const deviceCount=Number(d.deviceCount);
     const months=Number(d.months);
     if (!Number.isSafeInteger(serviceId)||serviceId<1) return out(res,400,{error:"service_id_required"});
-    if (!Number.isInteger(deviceCount)||deviceCount<1||deviceCount>4) return out(res,400,{error:"invalid_device_count"});
+    if (!Number.isInteger(deviceCount)||deviceCount<1||deviceCount>20) return out(res,400,{error:"invalid_device_count"});
     if (![1,3,6,12].includes(months)) return out(res,400,{error:"invalid_subscription_term"});
     if (d.termsAccepted!==true) return out(res,400,{error:"terms_acceptance_required"});
     if (d.personalDataConsent!==true) return out(res,400,{error:"personal_data_consent_required"});
@@ -3130,12 +3130,13 @@ async function main(req,res,forcedPath) {
       if (!service.rowCount) { await c.query("ROLLBACK"); transactionStarted=false; return out(res,404,{error:"product_not_found"}); }
       const product=service.rows[0];
       const monthlyBasePrice=Number(product.price_kopecks);
-      const price=Math.round(monthlyBasePrice*deviceCount*months/4);
-      if (!Number.isSafeInteger(monthlyBasePrice)||monthlyBasePrice<1||!Number.isSafeInteger(price)||price<1) {
+      const pricing=subscriptionPricing(monthlyBasePrice,deviceCount,months);
+      if (!pricing) {
         await c.query("ROLLBACK"); transactionStarted=false;
         return out(res,409,{error:"product_configuration_invalid"});
       }
-      const priceLabel=new Intl.NumberFormat("ru-RU",{minimumFractionDigits:2,maximumFractionDigits:2}).format(price/100)+" ₽";
+      const price=pricing.priceKopecks;
+      const priceLabel=new Intl.NumberFormat("ru-RU",{minimumFractionDigits:0,maximumFractionDigits:0}).format(price/100)+" ₽";
       panelConfig=await loadVpnPanelConfig();
       if (!panelConfig) { await c.query("ROLLBACK"); transactionStarted=false; return out(res,503,{error:"vpn_provider_not_configured"}); }
       const location=await c.query("SELECT slug,is_connectable FROM public.vpn_locations WHERE slug='nl-amsterdam' AND is_active=true");
@@ -3155,7 +3156,7 @@ async function main(req,res,forcedPath) {
       );
       let grant;
       const oldExpiry=current.rowCount?current.rows[0].expires_at:null;
-      const grantNote="Покупка Personal: "+deviceCount+" устройств, "+months+" мес., "+priceLabel;
+      const grantNote="Personal · "+deviceCount+" устройств · "+months+" мес. · "+priceLabel;
       if (current.rowCount && oldExpiry===null) {
         await c.query("ROLLBACK"); transactionStarted=false;
         return out(res,409,{error:"permanent_subscription_already_active"});
@@ -3174,37 +3175,52 @@ async function main(req,res,forcedPath) {
       }
 
       const providerExpiry=grant.expires_at;
-      const existing=await c.query(
-        "SELECT id,device_name,provider_username,device_key FROM public.vpn_devices WHERE service_grant_id=$1 AND status='active' ORDER BY created_at ASC FOR UPDATE",
+      const credentials=await c.query(
+        "SELECT id,device_name,provider_username,device_key,status FROM public.vpn_devices WHERE service_grant_id=$1 ORDER BY created_at ASC FOR UPDATE",
         [grant.id]
       );
-      const provisionedDevices=[];
-      for (const device of existing.rows) {
-        if (!device.provider_username) {
-          await c.query("UPDATE public.vpn_devices SET status='revoked',revoked_at=COALESCE(revoked_at,now()),updated_at=now() WHERE id=$1",[device.id]);
+      let sharedCredential=null;
+      for(const row of credentials.rows) {
+        if(!row.provider_username||!row.device_key||!row.device_key.toLowerCase().startsWith("vless://")) {
+          await c.query("UPDATE public.vpn_devices SET status='revoked',revoked_at=COALESCE(revoked_at,now()),updated_at=now() WHERE id=$1",[row.id]);
           continue;
         }
-        const previousExpiry=oldExpiry?Math.floor(new Date(oldExpiry).getTime()/1000):0;
-        if (provisionedDevices.length<deviceCount) {
-          await setMarzbanVpnUser(panelConfig,device.provider_username,providerExpiry,"active");
-          updatedProviderUsers.push({username:device.provider_username,previousExpiry,previousStatus:"active"});
-          provisionedDevices.push(device);
+        if(!sharedCredential) {
+          const previousExpiry=oldExpiry?Math.floor(new Date(oldExpiry).getTime()/1000):0;
+          await setMarzbanVpnUser(panelConfig,row.provider_username,providerExpiry,"active");
+          updatedProviderUsers.push({username:row.provider_username,previousExpiry,previousStatus:row.status});
+          const updated=await c.query(
+            "UPDATE public.vpn_devices SET device_name='Общий ключ',status='active',revoked_at=NULL,updated_at=now() WHERE id=$1 RETURNING id,device_name,location_slug,device_key,status,created_at",
+            [row.id]
+          );
+          sharedCredential=updated.rows[0];
         } else {
-          await setMarzbanVpnUser(panelConfig,device.provider_username,providerExpiry,"disabled");
-          updatedProviderUsers.push({username:device.provider_username,previousExpiry,previousStatus:"active"});
-          await c.query("UPDATE public.vpn_devices SET status='revoked',revoked_at=COALESCE(revoked_at,now()),updated_at=now() WHERE id=$1",[device.id]);
+          const previousExpiry=oldExpiry?Math.floor(new Date(oldExpiry).getTime()/1000):0;
+          await setMarzbanVpnUser(panelConfig,row.provider_username,providerExpiry,"disabled");
+          updatedProviderUsers.push({username:row.provider_username,previousExpiry,previousStatus:row.status});
+          await c.query("UPDATE public.vpn_devices SET status='revoked',revoked_at=now(),updated_at=now() WHERE id=$1",[row.id]);
         }
       }
-
-      while (provisionedDevices.length<deviceCount) {
-        const deviceName="Устройство "+(provisionedDevices.length+1);
-        const providerUser=await createMarzbanVpnUser(panelConfig,u.id,providerExpiry,deviceName);
+      if(!sharedCredential) {
+        const providerUser=await createMarzbanVpnUser(panelConfig,u.id,providerExpiry,"Общий ключ");
         createdProviderUsers.push(providerUser);
         const inserted=await c.query(
-          "INSERT INTO public.vpn_devices(user_id,service_grant_id,location_slug,device_name,device_key,provider_username,status) VALUES($1,$2,'nl-amsterdam',$3,$4,$5,'active') RETURNING id,device_name,location_slug,device_key,status,created_at",
-          [u.id,grant.id,deviceName,providerUser.link,providerUser.username]
+          "INSERT INTO public.vpn_devices(user_id,service_grant_id,location_slug,device_name,device_key,provider_username,status) VALUES($1,$2,'nl-amsterdam','Общий ключ',$3,$4,'active') RETURNING id,device_name,location_slug,device_key,status,created_at",
+          [u.id,grant.id,providerUser.link,providerUser.username]
         );
-        provisionedDevices.push(inserted.rows[0]);
+        sharedCredential=inserted.rows[0];
+      }
+
+      // When the subscription is reduced, keep the most recently seen devices and free older slots.
+      const registered=await c.query(
+        "SELECT id FROM public.vpn_subscription_devices WHERE service_grant_id=$1 AND status='active' ORDER BY last_seen_at DESC,first_seen_at DESC FOR UPDATE",
+        [grant.id]
+      );
+      for(const item of registered.rows.slice(deviceCount)) {
+        await c.query(
+          "UPDATE public.vpn_subscription_devices SET status='revoked',revoked_at=now() WHERE id=$1",
+          [item.id]
+        );
       }
 
       const updatedWallet=await c.query(
@@ -3225,13 +3241,13 @@ async function main(req,res,forcedPath) {
       );
       await c.query(
         "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'wallet_product_purchased','service_grant',$2,$3::jsonb)",
-        [u.id,String(grant.id),JSON.stringify({purchaseOrderId:purchaseOrder.rows[0].id,serviceId,priceKopecks:price,monthlyBasePriceKopecks:monthlyBasePrice,deviceCount,months,provider:"marzban"})]
+        [u.id,String(grant.id),JSON.stringify({purchaseOrderId:purchaseOrder.rows[0].id,serviceId,priceKopecks:price,monthlyBasePriceKopecks:monthlyBasePrice,deviceCount,months,deviceCoefficient:pricing.deviceCoefficient,termCoefficient:pricing.termCoefficient,provider:"marzban",oneSharedCredential:true})]
       );
       await c.query("COMMIT");
       transactionStarted=false;
       return out(res,200,{
-        purchase:{id:purchaseOrder.rows[0].id,product:product.title,grant,deviceCount,months,priceKopecks:price},
-        config:{device:provisionedDevices[0]||null,devices:provisionedDevices,format:"vless",deviceCount},
+        purchase:{id:purchaseOrder.rows[0].id,product:product.title,grant,deviceCount,months,priceKopecks:price,monthlyPriceKopecks:pricing.monthlyPriceKopecks,deviceCoefficient:pricing.deviceCoefficient,termCoefficient:pricing.termCoefficient},
+        config:{device:sharedCredential,subscriptionUrl:subscriptionUrlForGrant(grant.id),format:"happ_subscription",deviceLimit},
         balanceKopecks:updatedWallet.rows[0].balance_kopecks
       });
     } catch(e) {
@@ -3248,7 +3264,7 @@ async function main(req,res,forcedPath) {
               panelConfig,
               item.username,
               item.previousExpiry?new Date(item.previousExpiry*1000):null,
-              item.previousStatus||"active"
+              item.previousStatus==="revoked"?"disabled":"active"
             );
           } catch (_) {}
         }
