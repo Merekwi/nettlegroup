@@ -3059,10 +3059,14 @@ async function main(req,res,forcedPath) {
       products:services.rows,
       locations:locations.rows,
       subscriptionOptions:{
-        deviceOptions:[1,2,3,4],
+        deviceOptions:Array.from({length:20},(_,index)=>index+1),
         monthOptions:[1,3,6,12],
         baseDevices:4,
-        priceFormula:"monthly_base_price * selected_devices * selected_months / 4"
+        deviceCoefficients:{1:0.60,2:0.78,3:0.92,4:1.00},
+        extraDeviceCoefficient:0.18,
+        termCoefficients:{1:1,3:0.92,6:0.85,12:0.75},
+        pricingModel:"tiered_device_price_with_term_discount",
+        maxDevices:20
       },
       mode:"live",
       providerConfigured:!!panel,
