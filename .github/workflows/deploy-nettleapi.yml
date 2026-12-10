@@ -449,7 +449,7 @@ jobs:
               const invalidTopupData = await invalidTopupResponse.json();
               if (invalidTopupResponse.status !== 400 ||
                   invalidTopupData.error !== "topup_amount_must_be_100_to_50000") {
-                throw new Error("NettleVPN wallet top-up amount validation failed");
+                throw new Error("NettleVPN SBP amount validation failed: HTTP " + invalidTopupResponse.status + ", error=" + (invalidTopupData.error || "none"));
               }
               const sbpCheckoutUnavailable = await fetch(customBase + "/api/wallet/sbp-payments", {
                 method: "POST",
