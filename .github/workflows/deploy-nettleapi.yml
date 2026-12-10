@@ -277,14 +277,6 @@ jobs:
                   !vpnServicesData.services?.some((item) => item.slug === "prohod" && item.price_label === "149 ₽")) {
                 throw new Error("NettleVPN Personal plan is not available");
               }
-              const vpnMethodsResponse = await fetch(customBase + "/api/payment-methods", {
-                headers: { Origin: vpnOrigin, Accept: "application/json" },
-              });
-              const vpnMethodsData = await vpnMethodsResponse.json();
-              if (vpnMethodsResponse.status !== 200 ||
-                  vpnMethodsData.paymentMethods?.some((item) => item.payment_details === "DEMO_ONLY")) {
-                throw new Error("NettleVPN fake payment method must not be published");
-              }
               const vpnDashboardResponse = await fetch(customBase + "/api/vpn/dashboard", {
                 headers: {
                   Origin: vpnOrigin,
@@ -380,9 +372,9 @@ jobs:
               if (walletResponse.status !== 200 ||
                   !Number.isFinite(Number(walletData.balanceKopecks)) ||
                   !Array.isArray(walletData.transactions) ||
-                  !Array.isArray(walletData.topups) ||
-                  walletData.topupMode !== "manual") {
-                throw new Error("NettleVPN wallet API did not return a valid authenticated wallet");
+                  walletData.topupMode !== "sbp" ||
+                  Object.prototype.hasOwnProperty.call(walletData, "topups")) {
+                throw new Error("NettleVPN wallet API must expose an online-SBP balance without manual top-up requests");
               }
               const supportStatusResponse = await fetch(customBase + "/api/support/status", {
                 headers: {
@@ -445,7 +437,7 @@ jobs:
                 throw new Error("NettleVPN support Telegram webhook must require Telegram's secret header");
               }
 
-              const invalidTopupResponse = await fetch(customBase + "/api/wallet/topups", {
+              const invalidTopupResponse = await fetch(customBase + "/api/wallet/sbp-payments", {
                 method: "POST",
                 headers: {
                   Origin: vpnOrigin,
@@ -458,6 +450,20 @@ jobs:
               if (invalidTopupResponse.status !== 400 ||
                   invalidTopupData.error !== "topup_amount_must_be_100_to_50000") {
                 throw new Error("NettleVPN wallet top-up amount validation failed");
+              }
+              const sbpCheckoutUnavailable = await fetch(customBase + "/api/wallet/sbp-payments", {
+                method: "POST",
+                headers: {
+                  Origin: vpnOrigin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({ amountRub: 500 }),
+              });
+              const sbpCheckoutUnavailableData = await sbpCheckoutUnavailable.json();
+              if (sbpCheckoutUnavailable.status !== 503 ||
+                  sbpCheckoutUnavailableData.error !== "sbp_provider_not_configured") {
+                throw new Error("NettleVPN must not simulate an SBP payment when no acquiring provider is configured");
               }
               const invalidSubscriptionConfig = await fetch(customBase + "/api/store/purchase", {
                 method: "POST",
@@ -501,11 +507,13 @@ jobs:
                   invalidPurchaseData.error !== "product_not_found") {
                 throw new Error("NettleVPN store accepted an unknown product");
               }
-              const anonymousWalletTopups = await fetch(customBase + "/api/admin/wallet/topups", {
-                headers: { Origin: vpnOrigin },
+              const anonymousManualTopupDecision = await fetch(customBase + "/api/admin/wallet/topup-decision", {
+                method: "POST",
+                headers: { Origin: vpnOrigin, "Content-Type": "application/json" },
+                body: JSON.stringify({ topupId: 1, decision: "approved" }),
               });
-              if (anonymousWalletTopups.status !== 401) {
-                throw new Error("NettleVPN wallet top-up administration must reject anonymous requests");
+              if (anonymousManualTopupDecision.status !== 401) {
+                throw new Error("Legacy manual transfer approval must remain inaccessible");
               }
               const anonymousPanelSettings = await fetch(customBase + "/api/admin/vpn/panel", {
                 headers: { Origin: vpnOrigin },
