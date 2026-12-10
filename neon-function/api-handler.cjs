@@ -3268,7 +3268,7 @@ async function main(req,res,forcedPath) {
         ticket=current.rows[0];
       } else {
         const subject=txt(d.subject,160);
-        if(!subject)return out(res,400,{error:"support_subject_required"});
+        if(!subject){await client.query("ROLLBACK");return out(res,400,{error:"support_subject_required"});}
         const code="NS-"+crypto.randomBytes(5).toString("hex").toUpperCase();
         const created=await client.query("INSERT INTO public.vpn_support_tickets(ticket_code,user_id,subject,status) VALUES($1,$2,$3,'waiting_admin') RETURNING id,ticket_code,status",[code,u.id,subject]);
         ticket=created.rows[0];
