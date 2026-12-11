@@ -832,14 +832,27 @@ async function supportAssistantRespond({ticketId,userId,userText,source="web",te
   } else if(escalate&&!/(оператор|специалист|передал|передаю)/i.test(reply)) {
     reply=reply+"\n\nПередал обращение оператору. Специалист продолжит здесь.";
   }
-  await pool.query(
-    "INSERT INTO public.vpn_support_messages(ticket_id,sender_role,sender_user_id,source,body) VALUES($1,'assistant',NULL,$2,$3)",
-    [ticketId,source,reply]
-  );
-  await pool.query(
-    "UPDATE public.vpn_support_tickets SET status=$1,updated_at=now() WHERE id=$2",
-    [escalate?"waiting_admin":"waiting_user",ticketId]
-  );
+  const persist=await pool.connect();
+  try {
+    await persist.query("BEGIN");
+    const locked=await persist.query("SELECT support_mode FROM public.vpn_support_tickets WHERE id=$1 FOR UPDATE",[ticketId]);
+    if(!locked.rowCount||locked.rows[0].support_mode==="human") {
+      await persist.query("ROLLBACK");
+      return {reply:"",escalated:true,humanHandoff:true};
+    }
+    await persist.query(
+      "INSERT INTO public.vpn_support_messages(ticket_id,sender_role,sender_user_id,source,body) VALUES($1,'assistant',NULL,$2,$3)",
+      [ticketId,source,reply]
+    );
+    await persist.query(
+      "UPDATE public.vpn_support_tickets SET status=$1,support_mode=$2,updated_at=now() WHERE id=$3",
+      [escalate?"waiting_admin":"waiting_user",escalate?"human":"ai",ticketId]
+    );
+    await persist.query("COMMIT");
+  } catch(error) {
+    try { await persist.query("ROLLBACK"); } catch (_) {}
+    throw error;
+  } finally { persist.release(); }
   if(telegramChatId&&botConfig) {
     try { await supportBotSend(botConfig.token,telegramChatId,reply); }
     catch(error) { console.error("NettleVPN support assistant Telegram reply failed:",error.message); }
@@ -940,21 +953,25 @@ async function processSupportTelegramUpdate(update,config) {
   let ticket;
   try {
     await client.query("BEGIN");
-    const current=await client.query("SELECT id,ticket_code FROM public.vpn_support_tickets WHERE user_id=$1 AND status<>'closed' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[userId]);
+    const current=await client.query("SELECT id,ticket_code,support_mode FROM public.vpn_support_tickets WHERE user_id=$1 AND status<>'closed' ORDER BY updated_at DESC LIMIT 1 FOR UPDATE",[userId]);
     if(current.rowCount) ticket=current.rows[0];
     else {
       const code="NS-"+crypto.randomBytes(5).toString("hex").toUpperCase();
-      const created=await client.query("INSERT INTO public.vpn_support_tickets(ticket_code,user_id,subject,status) VALUES($1,$2,$3,'waiting_admin') RETURNING id,ticket_code",[code,userId,"Обращение из Telegram"]);
+      const created=await client.query("INSERT INTO public.vpn_support_tickets(ticket_code,user_id,subject,status,support_mode) VALUES($1,$2,$3,'waiting_user','ai') RETURNING id,ticket_code,support_mode",[code,userId,"Обращение из Telegram"]);
       ticket=created.rows[0];
     }
     await client.query("INSERT INTO public.vpn_support_messages(ticket_id,sender_role,sender_user_id,source,body) VALUES($1,'user',$2,'telegram',$3)",[ticket.id,userId,text]);
-    await client.query("UPDATE public.vpn_support_tickets SET status='waiting_admin',updated_at=now() WHERE id=$1",[ticket.id]);
+    await client.query("UPDATE public.vpn_support_tickets SET status=$1,updated_at=now() WHERE id=$2",[ticket.support_mode==="human"?"waiting_admin":"waiting_user",ticket.id]);
     await client.query("COMMIT");
   } catch(error) {
     try{await client.query("ROLLBACK")}catch(_){}
     throw error;
   } finally {client.release();}
-  await supportAssistantRespond({ticketId:ticket.id,userId, userText:text,source:"telegram",telegramChatId:chatId,botConfig:config});
+  if(ticket.support_mode==="human") {
+    await supportBotSend(config.token,chatId,"Сообщение передано оператору. Ответ появится в этом чате и на сайте NettleVPN.");
+    return;
+  }
+  await supportAssistantRespond({ticketId:ticket.id,userId,userText:text,source:"telegram",telegramChatId:chatId,botConfig:config});
 }
 
 async function evaluateVpnPromo(db,userId,serviceId,code,originalPrice,lockRow) {
@@ -3691,7 +3708,7 @@ async function main(req,res,forcedPath) {
       let ticket;
       if(ticketId!=null) {
         if(!Number.isSafeInteger(ticketId)||ticketId<1){await client.query("ROLLBACK");return out(res,400,{error:"ticket_id_invalid"});}
-        const current=await client.query("SELECT id,ticket_code,status FROM public.vpn_support_tickets WHERE id=$1 AND user_id=$2 FOR UPDATE",[ticketId,u.id]);
+        const current=await client.query("SELECT id,ticket_code,status,support_mode FROM public.vpn_support_tickets WHERE id=$1 AND user_id=$2 FOR UPDATE",[ticketId,u.id]);
         if(!current.rowCount){await client.query("ROLLBACK");return out(res,404,{error:"support_ticket_not_found"});}
         if(current.rows[0].status==="closed"){await client.query("ROLLBACK");return out(res,409,{error:"support_ticket_closed"});}
         ticket=current.rows[0];
@@ -3699,14 +3716,16 @@ async function main(req,res,forcedPath) {
         const subject=txt(d.subject,160);
         if(!subject){await client.query("ROLLBACK");return out(res,400,{error:"support_subject_required"});}
         const code="NS-"+crypto.randomBytes(5).toString("hex").toUpperCase();
-        const created=await client.query("INSERT INTO public.vpn_support_tickets(ticket_code,user_id,subject,status) VALUES($1,$2,$3,'waiting_admin') RETURNING id,ticket_code,status",[code,u.id,subject]);
+        const created=await client.query("INSERT INTO public.vpn_support_tickets(ticket_code,user_id,subject,status,support_mode) VALUES($1,$2,$3,'waiting_user','ai') RETURNING id,ticket_code,status,support_mode",[code,u.id,subject]);
         ticket=created.rows[0];
       }
       await client.query("INSERT INTO public.vpn_support_messages(ticket_id,sender_role,sender_user_id,source,body) VALUES($1,'user',$2,'web',$3)",[ticket.id,u.id,body]);
-      await client.query("UPDATE public.vpn_support_tickets SET status='waiting_admin',updated_at=now() WHERE id=$1",[ticket.id]);
+      const humanHandoff=ticket.support_mode==="human";
+      await client.query("UPDATE public.vpn_support_tickets SET status=$1,updated_at=now() WHERE id=$2",[humanHandoff?"waiting_admin":"waiting_user",ticket.id]);
       await client.query("COMMIT");
+      if(humanHandoff) return out(res,201,{ticket:{id:ticket.id,ticket_code:ticket.ticket_code,status:"waiting_admin",support_mode:"human"},assistant:{reply:null,escalated:true,humanHandoff:true}});
       const assistant=await supportAssistantRespond({ticketId:ticket.id,userId:u.id,userText:body,source:"web"});
-      return out(res,201,{ticket:{id:ticket.id,ticket_code:ticket.ticket_code,status:assistant.escalated?"waiting_admin":"waiting_user"},assistant:{reply:assistant.reply,escalated:assistant.escalated}});
+      return out(res,201,{ticket:{id:ticket.id,ticket_code:ticket.ticket_code,status:assistant.escalated?"waiting_admin":"waiting_user",support_mode:assistant.escalated?"human":"ai"},assistant:{reply:assistant.reply,escalated:assistant.escalated,humanHandoff:assistant.humanHandoff===true}});
     } catch(error) {
       try{await client.query("ROLLBACK")}catch(_){}
       throw error;
@@ -4037,12 +4056,14 @@ async function main(req,res,forcedPath) {
       "(SELECT m.id FROM public.vpn_support_messages m WHERE m.ticket_id=t.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_message_id, "+
       "(SELECT m.sender_role FROM public.vpn_support_messages m WHERE m.ticket_id=t.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_message_role, "+
       "(SELECT m.created_at FROM public.vpn_support_messages m WHERE m.ticket_id=t.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_message_at "+
-      "FROM public.vpn_support_tickets t JOIN public.user_profiles u ON u.id=t.user_id ORDER BY CASE t.status WHEN 'waiting_admin' THEN 0 WHEN 'open' THEN 1 WHEN 'waiting_user' THEN 2 ELSE 3 END,t.updated_at DESC LIMIT 200");
+      "FROM public.vpn_support_tickets t JOIN public.user_profiles u ON u.id=t.user_id WHERE t.support_mode='human' ORDER BY CASE t.status WHEN 'waiting_admin' THEN 0 WHEN 'open' THEN 1 WHEN 'waiting_user' THEN 2 ELSE 3 END,t.updated_at DESC LIMIT 200");
     return out(res,200,{tickets:rows.rows});
   }
   if(path==="/api/admin/support/messages"&&req.method==="GET") {
     const url=new URL(req.url,"https://api.nettlegroup.space"),ticketId=Number(url.searchParams.get("ticketId"));
     if(!Number.isSafeInteger(ticketId)||ticketId<1)return out(res,400,{error:"ticket_id_required"});
+    const visible=await pool.query("SELECT id FROM public.vpn_support_tickets WHERE id=$1 AND support_mode='human'",[ticketId]);
+    if(!visible.rowCount)return out(res,404,{error:"support_ticket_not_found"});
     const messages=await pool.query("SELECT id,sender_role,source,body,created_at FROM public.vpn_support_messages WHERE ticket_id=$1 ORDER BY created_at,id",[ticketId]);
     return out(res,200,{messages:messages.rows});
   }
@@ -4053,12 +4074,12 @@ async function main(req,res,forcedPath) {
     let ticket;
     try {
       await client.query("BEGIN");
-      const current=await client.query("SELECT id,ticket_code,user_id,status FROM public.vpn_support_tickets WHERE id=$1 FOR UPDATE",[ticketId]);
-      if(!current.rowCount){await client.query("ROLLBACK");return out(res,404,{error:"support_ticket_not_found"});}
+      const current=await client.query("SELECT id,ticket_code,user_id,status,support_mode FROM public.vpn_support_tickets WHERE id=$1 FOR UPDATE",[ticketId]);
+      if(!current.rowCount||current.rows[0].support_mode!=="human"){await client.query("ROLLBACK");return out(res,404,{error:"support_ticket_not_found"});}
       if(current.rows[0].status==="closed"){await client.query("ROLLBACK");return out(res,409,{error:"support_ticket_closed"});}
       ticket=current.rows[0];
       await client.query("INSERT INTO public.vpn_support_messages(ticket_id,sender_role,sender_user_id,source,body) VALUES($1,'admin',$2,'web',$3)",[ticketId,u.id,body]);
-      await client.query("UPDATE public.vpn_support_tickets SET status='waiting_user',updated_at=now() WHERE id=$1",[ticketId]);
+      await client.query("UPDATE public.vpn_support_tickets SET status='waiting_user',support_mode='human',updated_at=now() WHERE id=$1",[ticketId]);
       await client.query("COMMIT");
     } catch(error) {
       try{await client.query("ROLLBACK")}catch(_){}
@@ -4078,7 +4099,7 @@ async function main(req,res,forcedPath) {
   if(path==="/api/admin/support/close"&&req.method==="POST") {
     const d=await readBody(req),ticketId=Number(d.ticketId);
     if(!Number.isSafeInteger(ticketId)||ticketId<1)return out(res,400,{error:"ticket_id_required"});
-    const result=await pool.query("UPDATE public.vpn_support_tickets SET status='closed',updated_at=now() WHERE id=$1 RETURNING id,ticket_code,status",[ticketId]);
+    const result=await pool.query("UPDATE public.vpn_support_tickets SET status='closed',support_mode='human',updated_at=now() WHERE id=$1 AND support_mode='human' RETURNING id,ticket_code,status",[ticketId]);
     if(!result.rowCount)return out(res,404,{error:"support_ticket_not_found"});
     return out(res,200,{ticket:result.rows[0]});
   }
