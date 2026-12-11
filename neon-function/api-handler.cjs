@@ -3685,7 +3685,7 @@ async function main(req,res,forcedPath) {
   }
   if(path==="/api/support/tickets"&&req.method==="GET") {
     const tickets=await pool.query(
-      "SELECT t.id,t.ticket_code,t.subject,t.status,t.created_at,t.updated_at, "+
+      "SELECT t.id,t.ticket_code,t.subject,t.status,t.support_mode,t.created_at,t.updated_at, "+
       "(SELECT m.body FROM public.vpn_support_messages m WHERE m.ticket_id=t.id ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_message "+
       "FROM public.vpn_support_tickets t WHERE t.user_id=$1 ORDER BY t.updated_at DESC LIMIT 50",[u.id]);
     return out(res,200,{tickets:tickets.rows});
