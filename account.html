@@ -110,7 +110,7 @@
    return data;
  }
  function option(value,label){const o=document.createElement("option");o.value=value;o.textContent=label;return o}
- function pill(value){const s=document.createElement("span");s.className="account-pill "+value;s.textContent=({awaiting_payment:"Ожидает оплаты",paid_submitted:"На проверке",approved:"Одобрено",rejected:"Отклонено",cancelled:"Отменено"}[value]||value);return s}
+ function pill(value){const s=document.createElement("span");s.className="account-pill "+value;s.textContent=({awaiting_payment:"Ожидает оплаты",pending:"Ожидает перевода",paid_submitted:"На проверке",approved:"Зачислено",rejected:"Отклонено",cancelled:"Отменено"}[value]||value);return s}
  function item(title,description,statusValue){
    const el=document.createElement("article");el.className="account-item";
    const strong=document.createElement("strong");strong.textContent=title;el.appendChild(strong);
@@ -167,6 +167,98 @@
      actions.append(approve,reject);el.appendChild(actions);wrap.appendChild(el);
    });
  }
+
+ function rubFromKopecks(value){
+   return new Intl.NumberFormat("ru-RU",{minimumFractionDigits:0,maximumFractionDigits:2}).format(Number(value||0)/100)+" ₽";
+ }
+ function topupStatusLabel(value){
+   return ({pending:"Ожидает перевода",paid_submitted:"Ожидает проверки",approved:"Зачислено",rejected:"Отклонено",cancelled:"Отменено"}[value]||value);
+ }
+ async function loadWallet(){
+   const data=await api("/api/wallet");
+   $("walletBalance").textContent=rubFromKopecks(data.balanceKopecks);
+   const wrap=$("walletTopupsList");wrap.replaceChildren();
+   const topups=data.topups||[];
+   if(!topups.length){wrap.textContent="Заявок на пополнение пока нет.";return}
+   topups.forEach(t=>{
+     const details="Сумма: "+rubFromKopecks(t.amount_kopecks)+"\nСтатус: "+topupStatusLabel(t.status)+"\nСоздан: "+new Date(t.created_at).toLocaleString("ru-RU")+(t.admin_comment?"\nКомментарий администратора: "+t.admin_comment:"");
+     const el=item(t.order_code,details,t.status);
+     wrap.appendChild(el);
+   });
+ }
+ async function loadAdminWalletTopups(){
+   const wrap=$("adminWalletTopups");wrap.replaceChildren();
+   try{
+     const data=await api("/api/admin/wallet/topups");
+     const topups=data.topups||[];
+     if(!topups.length){wrap.textContent="Заявок, ожидающих решения, нет.";return}
+     topups.forEach(t=>{
+       const username=t.telegram_username?"@"+t.telegram_username:(t.telegram_id||"");
+       const person=t.display_name||username||"Пользователь";
+       const details="Заказ: "+t.order_code+"\nСумма: "+rubFromKopecks(t.amount_kopecks)+"\nПользователь: "+person+(username&&person!==username?" · "+username:"")+"\nСтатус: "+topupStatusLabel(t.status)+"\nКомментарий к переводу: "+(t.payment_reference||"не указан")+"\nСоздан: "+new Date(t.created_at).toLocaleString("ru-RU");
+       const el=item(person+" · "+t.order_code,details,t.status);
+       if(t.status==="paid_submitted"){
+         const actions=document.createElement("div");actions.className="account-actions";
+         const approve=document.createElement("button");approve.className="account-button";approve.type="button";approve.textContent="Зачислить";
+         approve.addEventListener("click",async()=>{
+           if(!confirm("Проверили поступление "+rubFromKopecks(t.amount_kopecks)+" по заказу "+t.order_code+" и хотите зачислить сумму?"))return;
+           approve.disabled=true;
+           try{
+             await api("/api/admin/wallet/topup-decision",{method:"POST",body:JSON.stringify({topupId:t.id,decision:"approved",comment:"Поступление проверено, баланс пополнен."})});
+             await Promise.all([loadAdminWalletTopups(),loadWallet()]);
+           }catch(e){alert("Не удалось зачислить: "+e.message);approve.disabled=false}
+         });
+         const reject=document.createElement("button");reject.className="account-button danger";reject.type="button";reject.textContent="Отклонить";
+         reject.addEventListener("click",async()=>{
+           const reason=prompt("Причина отказа. Она будет отправлена пользователю:");
+           if(!reason||!reason.trim())return;
+           reject.disabled=true;
+           try{
+             await api("/api/admin/wallet/topup-decision",{method:"POST",body:JSON.stringify({topupId:t.id,decision:"rejected",comment:reason.trim()})});
+             await Promise.all([loadAdminWalletTopups(),loadWallet()]);
+           }catch(e){alert("Не удалось отклонить заявку: "+e.message);reject.disabled=false}
+         });
+         actions.append(approve,reject);el.appendChild(actions);
+       }else{
+         const note=document.createElement("p");note.className="account-muted";note.textContent="Пользователь ещё не отметил перевод как оплаченный. Решение пока недоступно.";el.appendChild(note);
+       }
+       wrap.appendChild(el);
+     });
+   }catch(e){wrap.textContent="Не удалось загрузить заявки: "+e.message}
+ }
+ async function loadWalletTopupConfig(){
+   try{
+     const data=await api("/api/admin/wallet/topup-config"),p=data.payment||{};
+     $("walletConfigBank").value=p.bankName||"";
+     $("walletConfigCard").value=p.cardNumber||"";
+     $("walletConfigRecipient").value=p.recipient||"";
+     $("walletConfigInstructions").value=p.instructions||"";
+     status("walletConfigStatus",p.cardNumber?"Реквизиты сохранены.":"Укажите карту и получателя, чтобы включить пополнение.");
+   }catch(e){status("walletConfigStatus","Не удалось загрузить реквизиты: "+e.message,true)}
+ }
+ function showWalletTopupInstructions(data){
+   const t=data.topup,p=data.payment||{};
+   $("walletTopupForm").classList.add("account-hidden");
+   $("walletTopupInstructions").classList.remove("account-hidden");
+   $("walletBankName").textContent=p.bankName||"—";
+   $("walletRecipient").textContent=p.recipient||"—";
+   $("walletCardNumber").textContent=p.cardNumber||"—";
+   $("walletOrderCode").textContent=t.order_code||"—";
+   $("walletExtraInstructions").textContent=p.instructions||"Переведите точную сумму и обязательно укажите номер заказа в комментарии.";
+   $("walletMarkPaidBtn").dataset.topupId=String(t.id);
+   $("walletMarkPaidBtn").disabled=t.status!=="pending";
+   $("walletPaymentReference").value="";
+   $("walletTopupStatus").textContent=t.status==="pending"?"Переведите "+rubFromKopecks(t.amount_kopecks)+" и нажмите «Я оплатил».":"Заявка уже отправлена на проверку.";
+   if($("walletTopupToggle"))$("walletTopupPanel").classList.remove("account-hidden");
+ }
+ function resetWalletTopupPanel(){
+   $("walletTopupInstructions").classList.add("account-hidden");
+   $("walletTopupForm").classList.remove("account-hidden");
+   $("walletTopupForm").reset();
+   $("walletMarkPaidBtn").dataset.topupId="";
+   $("walletMarkPaidBtn").disabled=false;
+   status("walletTopupStatus","");
+ }
  async function refresh(){
    const data=await api("/api/session");
    if(!data.authenticated){currentUser=null;$("loginPanel").classList.remove("account-hidden");$("dashboard").classList.add("account-hidden");return}
@@ -180,8 +272,8 @@
    $("linkTelegramBtn").disabled=!!currentUser.telegramLinked;
    $("telegramLinkWidget").classList.add("account-hidden");
    $("adminPanel").classList.toggle("account-hidden",!currentUser.isAdmin);
-   await loadCatalog();await loadTickets();
-   if(currentUser.isAdmin)await loadGoogleOAuthConfig();
+   await loadCatalog();await loadTickets();await loadWallet();
+   if(currentUser.isAdmin)await Promise.all([loadGoogleOAuthConfig(),loadAdminWalletTopups(),loadWalletTopupConfig()]);
  }
  window.onTelegramAuth=async function(user){
    const target=currentUser?"identityStatus":"loginStatus";
@@ -206,6 +298,59 @@
  $("googleLinkBtn").addEventListener("click",()=>{window.location.href=API_BASE+"/api/auth/google/start"});
  $("linkTelegramBtn").addEventListener("click",()=>{$("telegramLinkWidget").classList.remove("account-hidden");widget("telegramLinkWidget")});
  $("logoutBtn").addEventListener("click",async()=>{try{await api("/api/auth/logout",{method:"POST",body:"{}"});await refresh()}catch(e){alert(e.message)}});
+ $("walletTopupToggle").addEventListener("click",()=>{
+   const panel=$("walletTopupPanel");
+   panel.classList.toggle("account-hidden");
+   if(!panel.classList.contains("account-hidden")&&!$("walletTopupInstructions").dataset.active)resetWalletTopupPanel();
+ });
+ $("walletTopupClose").addEventListener("click",()=>$("walletTopupPanel").classList.add("account-hidden"));
+ $("walletNewTopupBtn").addEventListener("click",resetWalletTopupPanel);
+ $("walletTopupForm").addEventListener("submit",async e=>{
+   e.preventDefault();
+   const button=e.currentTarget.querySelector('button[type="submit"]');
+   const amountRub=Number($("walletTopupAmount").value);
+   if(!Number.isSafeInteger(amountRub)||amountRub<100||amountRub>50000){status("walletTopupStatus","Сумма должна быть от 100 до 50 000 ₽.",true);return}
+   button.disabled=true;status("walletTopupStatus","Создаём заявку и формируем реквизиты…");
+   try{
+     const result=await api("/api/wallet/topups",{method:"POST",body:JSON.stringify({amountRub})});
+     $("walletTopupInstructions").dataset.active="true";
+     showWalletTopupInstructions(result);
+     status("walletTopupStatus",result.adminNotificationSent?"Заявка создана. Администратор получил уведомление в Telegram.":"Заявка создана и отображается в админ-панели. Telegram-уведомление не доставлено.");
+     await loadWallet();
+     if(currentUser&&currentUser.isAdmin)await loadAdminWalletTopups();
+   }catch(err){
+     const message=err.message==="topup_payment_details_not_configured"?"Администратор ещё не настроил реквизиты для пополнения.":err.message==="topup_amount_must_be_100_to_50000"?"Сумма должна быть от 100 до 50 000 ₽.":"Не удалось создать заявку: "+err.message;
+     status("walletTopupStatus",message,true);
+   }finally{button.disabled=false}
+ });
+ $("walletCopyOrderBtn").addEventListener("click",async()=>{
+   const code=$("walletOrderCode").textContent;
+   try{await navigator.clipboard.writeText(code);status("walletTopupStatus","Номер заказа скопирован. Вставьте его в комментарий к переводу.");}
+   catch(_){window.prompt("Скопируйте номер заказа:",code)}
+ });
+ $("walletMarkPaidBtn").addEventListener("click",async()=>{
+   const button=$("walletMarkPaidBtn"),topupId=Number(button.dataset.topupId);
+   if(!Number.isSafeInteger(topupId)||topupId<1)return;
+   button.disabled=true;status("walletTopupStatus","Отправляем заявку на проверку…");
+   try{
+     const result=await api("/api/wallet/topups/paid",{method:"POST",body:JSON.stringify({topupId,paymentReference:$("walletPaymentReference").value})});
+     $("walletTopupInstructions").dataset.active="true";
+     status("walletTopupStatus",result.adminNotificationSent?"Готово. Администратор получил уведомление и проверит поступление.":"Заявка отправлена на проверку. Она уже появилась в админ-панели.");
+     await loadWallet();
+     if(currentUser&&currentUser.isAdmin)await loadAdminWalletTopups();
+   }catch(err){status("walletTopupStatus","Не удалось отправить подтверждение: "+err.message,true);button.disabled=false}
+ });
+ $("walletTopupConfigForm").addEventListener("submit",async e=>{
+   e.preventDefault();const form=e.currentTarget,button=form.querySelector('button[type="submit"]');
+   const payload={bankName:form.elements.bankName.value,cardNumber:form.elements.cardNumber.value,recipient:form.elements.recipient.value,instructions:form.elements.instructions.value};
+   button.disabled=true;status("walletConfigStatus","Сохраняем реквизиты…");
+   try{
+     const data=await api("/api/admin/wallet/topup-config",{method:"POST",body:JSON.stringify(payload)});
+     $("walletConfigCard").value=data.payment.cardNumber||"";
+     status("walletConfigStatus","Реквизиты сохранены. Они будут показаны при создании следующей заявки.");
+   }catch(err){status("walletConfigStatus",err.message==="wallet_card_number_invalid"?"Проверьте номер карты.":"Не удалось сохранить реквизиты: "+err.message,true)}
+   finally{button.disabled=false}
+ });
  $("orderForm").addEventListener("submit",async e=>{e.preventDefault();try{const r=await api("/api/tickets",{method:"POST",body:JSON.stringify({serviceId:$("serviceSelect").value,paymentMethodId:$("paymentSelect").value,comment:$("orderComment").value})});status("orderStatus","Заказ "+r.ticket.order_code+" создан. Следуйте инструкции по оплате.");$("orderComment").value="";await loadTickets()}catch(e){status("orderStatus","Не удалось создать заказ: "+e.message,true)}});
  $("serviceForm").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget;const btn=form.querySelector('button[type="submit"]');if(btn.disabled)return;const f=new FormData(form);btn.disabled=true;try{await api("/api/admin/services",{method:"POST",body:JSON.stringify({slug:f.get("slug"),title:f.get("title"),description:f.get("description"),priceLabel:f.get("priceLabel"),durationDays:f.get("durationDays")||null})});form.reset();status("serviceStatus","Услуга добавлена.");await loadCatalog()}catch(err){const message=err.message==="service_slug_already_exists"?"Этот код уже занят: услуга с таким кодом уже создана. Укажите другой код.":err.message;status("serviceStatus","Ошибка: "+message,true)}finally{btn.disabled=false}});
  $("paymentForm").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form);try{await api("/api/admin/payment-methods",{method:"POST",body:JSON.stringify({title:f.get("title"),instructions:f.get("instructions"),paymentDetails:f.get("paymentDetails")})});form.reset();status("paymentStatus","Способ оплаты добавлен.");await loadCatalog()}catch(err){status("paymentStatus","Ошибка: "+err.message,true)}});
