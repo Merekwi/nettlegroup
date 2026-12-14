@@ -4005,6 +4005,14 @@ async function main(req,res,forcedPath) {
     return out(res, 200, { topup, balanceKopecks: balanceAfter, telegramNotificationSent: telegramSent });
   }
 
+  if (path === "/api/wallet/sbp-payments" && req.method === "POST") {
+    if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),amountRub=Number(d.amountRub);
+    if (!Number.isSafeInteger(amountRub)||amountRub<100||amountRub>50000)
+      return out(res,400,{error:"topup_amount_must_be_100_to_50000"});
+    return out(res,503,{error:"sbp_provider_not_configured"});
+  }
+
   if (path === "/api/store/purchase" && req.method === "POST") {
     if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
     const d=await readBody(req);
