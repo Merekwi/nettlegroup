@@ -185,3 +185,72 @@ code{background:rgba(183,227,240,.13)!important;color:#d8f5fc!important;border:1
   .brand-mark{width:36px!important;height:36px!important;flex-basis:36px}
   .footer-logo{width:28px;height:28px;flex-basis:28px}
 }
+
+
+/* ACCOUNT WALLET */
+.account-wallet-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:22px;
+  margin:0 0 22px;padding:24px 28px;
+  border:1px solid rgba(173,226,240,.25);border-radius:16px;
+  background:radial-gradient(ellipse at 92% 10%,rgba(113,211,228,.22),transparent 42%),linear-gradient(120deg,#143f58,#0a2b43 62%,#0b2438);
+  box-shadow:0 22px 60px rgba(0,7,18,.28),inset 0 1px 0 rgba(255,255,255,.07);
+  position:relative;overflow:hidden;
+}
+.account-wallet-bar:after{
+  content:"";position:absolute;right:82px;top:-78px;width:210px;height:210px;
+  border:1px solid rgba(205,241,249,.12);border-radius:50%;
+  box-shadow:0 0 0 24px rgba(205,241,249,.025),0 0 0 50px rgba(205,241,249,.018);
+  pointer-events:none;
+}
+.account-wallet-copy{position:relative;z-index:1}
+.account-wallet-copy .account-kicker{font-size:10px;letter-spacing:.18em}
+.account-wallet-balance{font:800 clamp(30px,5vw,45px)/1.08 Manrope,sans-serif;letter-spacing:-.05em;color:#f1fbff;margin:7px 0 5px;text-shadow:0 0 30px rgba(126,218,237,.18)}
+.account-wallet-copy .account-muted{font-size:12px}
+.account-wallet-add{
+  position:relative;z-index:1;width:54px;height:54px;flex:0 0 54px;
+  display:grid;place-items:center;border:1px solid rgba(215,248,255,.52)!important;
+  border-radius:50%!important;background:linear-gradient(145deg,#e1faff,#82d7e8)!important;
+  color:#09283b!important;font:400 34px/1 'DM Sans',sans-serif;cursor:pointer;
+  box-shadow:0 8px 26px rgba(89,201,222,.22);transition:transform .25s,box-shadow .25s;
+}
+.account-wallet-add:hover{transform:rotate(90deg) scale(1.06);box-shadow:0 12px 34px rgba(89,201,222,.35)}
+#walletTopupPanel{margin-bottom:22px}
+.wallet-topup-form{display:grid;grid-template-columns:minmax(180px,300px) auto;align-items:end;gap:16px}
+.wallet-topup-form .account-field{margin:0}
+.wallet-topup-form .account-button{justify-self:start}
+.wallet-instructions{
+  margin-top:18px;padding:23px;border:1px solid rgba(177,225,240,.2);border-radius:12px;
+  background:linear-gradient(145deg,rgba(8,31,49,.8),rgba(17,58,77,.55));
+}
+.wallet-instruction-heading{font:700 16px Manrope,sans-serif;color:#eaf9ff;margin-bottom:12px}
+.wallet-payment-line{display:flex;justify-content:space-between;align-items:center;gap:18px;padding:10px 0;border-bottom:1px solid rgba(185,226,238,.12);font-size:13px}
+.wallet-payment-line span{color:#9ebdcb}
+.wallet-payment-line strong{color:#eaf8ff;text-align:right;overflow-wrap:anywhere}
+.wallet-payment-line .wallet-card-number{font:800 17px Manrope,sans-serif;letter-spacing:.055em;color:#c5f3fa}
+.wallet-order-highlight{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:17px 0;padding:16px;border:1px solid rgba(151,220,235,.24);border-radius:9px;background:rgba(78,157,184,.12)}
+.wallet-order-highlight span{color:#a7c7d4;font-size:12px}
+.wallet-order-highlight strong{font:800 20px Manrope,sans-serif;color:#ecfbff;letter-spacing:.06em}
+.wallet-order-highlight .account-button{margin-left:auto}
+.wallet-transfer-warning{padding:13px 15px;border-left:3px solid #8bd9e8;background:rgba(94,172,196,.12);color:#c4e5ef;font-size:12px;line-height:1.6;margin:14px 0}
+.wallet-instructions .account-field{margin-top:16px}
+.wallet-instructions .account-actions{margin-top:16px}
+#walletNewTopupBtn{margin-left:8px}
+.wallet-admin-settings{padding:18px;border:1px solid rgba(177,225,240,.15);border-radius:12px;background:rgba(5,25,40,.28)}
+.wallet-admin-settings h3{margin-top:0}
+.wallet-admin-settings .account-grid{margin-top:14px}
+#adminWalletTopups .account-item{border-left:3px solid rgba(142,222,235,.35)!important}
+#adminWalletTopups .account-item.pending{border-left-color:rgba(230,194,126,.65)!important}
+#adminWalletTopups .account-item.paid_submitted{border-left-color:rgba(116,213,181,.72)!important}
+#adminWalletTopups .account-actions{margin-top:15px}
+@media(max-width:650px){
+  .account-wallet-bar{padding:19px 20px;border-radius:12px}
+  .account-wallet-add{width:48px;height:48px;flex-basis:48px;font-size:31px}
+  .wallet-topup-form{grid-template-columns:1fr}
+  .wallet-topup-form .account-button{width:100%}
+  .wallet-instructions{padding:17px}
+  .wallet-payment-line{align-items:flex-start;flex-direction:column;gap:4px}
+  .wallet-payment-line strong{text-align:left}
+  .wallet-order-highlight{align-items:flex-start;flex-direction:column}
+  .wallet-order-highlight .account-button{margin-left:0}
+  #walletNewTopupBtn{margin:10px 0 0}
+}
