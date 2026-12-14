@@ -575,6 +575,52 @@ async function userFor(req) {
 }
 function txt(v,n) { return typeof v === "string" ? v.trim().slice(0,n) : ""; }
 
+const WALLET_TOPUP_SETTING_KEY = "wallet_topup";
+function isNettleGroupOrigin(req) {
+  return [process.env.SITE_ORIGIN, PAGES_ORIGIN].filter(Boolean).includes(req.headers.origin);
+}
+async function loadWalletTopupSettings() {
+  const result = await pool.query(
+    "SELECT setting_value FROM public.site_settings WHERE setting_key=$1",
+    [WALLET_TOPUP_SETTING_KEY]
+  );
+  const value = result.rows[0]?.setting_value || {};
+  return {
+    bankName: txt(value.bankName, 80),
+    cardNumber: txt(value.cardNumber, 40),
+    recipient: txt(value.recipient, 120),
+    instructions: txt(value.instructions, 1000),
+  };
+}
+async function sendAccountTelegram(chatId, message) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token || !chatId) return false;
+  try {
+    const response = await fetch("https://api.telegram.org/bot" + token + "/sendMessage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        chat_id: String(chatId),
+        text: String(message).slice(0, 3900),
+        disable_web_page_preview: true,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.ok !== true) {
+      console.warn("[account-notification] Telegram delivery failed:", data.description || response.status);
+      return false;
+    }
+    return true;
+  } catch (error) {
+    console.warn("[account-notification] Telegram delivery failed:", error?.message || "network_error");
+    return false;
+  }
+}
+function formatRubFromKopecks(value) {
+  return new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(Number(value || 0) / 100) + " ₽";
+}
+
 
 function supportBotSecretKey() {
   const root=process.env.SESSION_SECRET;
@@ -3732,20 +3778,231 @@ async function main(req,res,forcedPath) {
     } finally {client.release();}
   }
   if (path === "/api/wallet" && req.method === "GET") {
-    await pool.query("INSERT INTO public.wallet_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",[u.id]);
-    const [account,transactions]=await Promise.all([
-      pool.query("SELECT balance_kopecks FROM public.wallet_accounts WHERE user_id=$1",[u.id]),
-      pool.query("SELECT id,amount_kopecks,balance_after_kopecks,transaction_type,description,created_at FROM public.wallet_transactions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20",[u.id])
+    await pool.query("INSERT INTO public.wallet_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING", [u.id]);
+    const [account, transactions] = await Promise.all([
+      pool.query("SELECT balance_kopecks FROM public.wallet_accounts WHERE user_id=$1", [u.id]),
+      pool.query("SELECT id,amount_kopecks,balance_after_kopecks,transaction_type,description,created_at FROM public.wallet_transactions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20", [u.id])
     ]);
-    return out(res,200,{balanceKopecks:account.rows[0]?.balance_kopecks||"0",transactions:transactions.rows,topupMode:"sbp"});
+    // Keep the existing NettleVPN contract unchanged; the Nettle Group account gets manual top-up tickets.
+    if (req.headers.origin === VPN_ORIGIN) {
+      return out(res, 200, {
+        balanceKopecks: account.rows[0]?.balance_kopecks || "0",
+        transactions: transactions.rows,
+        topupMode: "sbp"
+      });
+    }
+    const [topups, payment] = await Promise.all([
+      pool.query(
+        "SELECT id,order_code,amount_kopecks,status,payment_reference,admin_comment,created_at,updated_at FROM public.wallet_topups WHERE user_id=$1 ORDER BY created_at DESC LIMIT 30",
+        [u.id]
+      ),
+      loadWalletTopupSettings()
+    ]);
+    return out(res, 200, {
+      balanceKopecks: account.rows[0]?.balance_kopecks || "0",
+      transactions: transactions.rows,
+      topups: topups.rows,
+      topupPayment: payment.cardNumber ? payment : null,
+      topupMode: "manual"
+    });
   }
-  if (path === "/api/wallet/sbp-payments" && req.method === "POST") {
-    if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
-    const d=await readBody(req),amountRub=Number(d.amountRub);
-    if (!Number.isSafeInteger(amountRub)||amountRub<100||amountRub>50000)
-      return out(res,400,{error:"topup_amount_must_be_100_to_50000"});
-    return out(res,503,{error:"sbp_provider_not_configured"});
+
+  if (path === "/api/wallet/topups" && req.method === "POST") {
+    if (!isNettleGroupOrigin(req)) return out(res, 403, { error: "origin_check_failed" });
+    const d = await readBody(req);
+    const amountRub = Number(d.amountRub);
+    if (!Number.isSafeInteger(amountRub) || amountRub < 100 || amountRub > 50000) {
+      return out(res, 400, { error: "topup_amount_must_be_100_to_50000" });
+    }
+    const payment = await loadWalletTopupSettings();
+    if (!payment.cardNumber) return out(res, 409, { error: "topup_payment_details_not_configured" });
+
+    const orderCode = "NGT-" + crypto.randomBytes(6).toString("hex").toUpperCase();
+    const client = await pool.connect();
+    let topup;
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        "INSERT INTO public.wallet_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",
+        [u.id]
+      );
+      const created = await client.query(
+        "INSERT INTO public.wallet_topups(order_code,user_id,amount_kopecks,status,user_comment) VALUES($1,$2,$3,'pending',$4) RETURNING id,order_code,amount_kopecks,status,created_at",
+        [orderCode, u.id, amountRub * 100, "Создано в личном кабинете Nettle Group"]
+      );
+      topup = created.rows[0];
+      await client.query("COMMIT");
+    } catch (error) {
+      try { await client.query("ROLLBACK"); } catch (_) {}
+      throw error;
+    } finally {
+      client.release();
+    }
+
+    const adminUsers = await pool.query(
+      "SELECT telegram_id::text AS telegram_id FROM public.user_profiles WHERE is_admin=true AND telegram_id IS NOT NULL"
+    );
+    const message = [
+      "💳 Новая заявка на пополнение баланса",
+      "Заказ: " + topup.order_code,
+      "Пользователь: " + (u.display_name || "Пользователь") + (u.telegram_username ? " (@" + u.telegram_username + ")" : ""),
+      "Сумма: " + formatRubFromKopecks(topup.amount_kopecks),
+      "Статус: ожидает перевода"
+    ].join("\n");
+    const adminDelivery = await Promise.all(adminUsers.rows.map(x => sendAccountTelegram(x.telegram_id, message)));
+    if (u.telegram_id) {
+      await sendAccountTelegram(u.telegram_id, [
+        "Заявка на пополнение создана.",
+        "Заказ: " + topup.order_code,
+        "Сумма: " + formatRubFromKopecks(topup.amount_kopecks),
+        "Переведите деньги и укажите номер заказа в комментарии к переводу."
+      ].join("\n"));
+    }
+    return out(res, 201, {
+      topup,
+      payment,
+      transferComment: topup.order_code,
+      adminNotificationSent: adminDelivery.some(Boolean)
+    });
   }
+
+  if (path === "/api/wallet/topups/paid" && req.method === "POST") {
+    if (!isNettleGroupOrigin(req)) return out(res, 403, { error: "origin_check_failed" });
+    const d = await readBody(req);
+    const topupId = Number(d.topupId);
+    if (!Number.isSafeInteger(topupId) || topupId < 1) return out(res, 400, { error: "topup_id_required" });
+    const result = await pool.query(
+      "UPDATE public.wallet_topups SET status='paid_submitted',payment_reference=$1,updated_at=now() WHERE id=$2 AND user_id=$3 AND status='pending' RETURNING id,order_code,amount_kopecks,status",
+      [txt(d.paymentReference, 300), topupId, u.id]
+    );
+    if (!result.rowCount) return out(res, 409, { error: "topup_not_found_or_not_pending" });
+    const topup = result.rows[0];
+    const adminUsers = await pool.query(
+      "SELECT telegram_id::text AS telegram_id FROM public.user_profiles WHERE is_admin=true AND telegram_id IS NOT NULL"
+    );
+    const message = [
+      "🔔 Пользователь отметил пополнение как оплаченное",
+      "Заказ: " + topup.order_code,
+      "Пользователь: " + (u.display_name || "Пользователь") + (u.telegram_username ? " (@" + u.telegram_username + ")" : ""),
+      "Сумма: " + formatRubFromKopecks(topup.amount_kopecks),
+      d.paymentReference ? "Комментарий: " + txt(d.paymentReference, 300) : "",
+      "Проверьте поступление и подтвердите или отклоните заявку в админ-панели."
+    ].filter(Boolean).join("\n");
+    const adminDelivery = await Promise.all(adminUsers.rows.map(x => sendAccountTelegram(x.telegram_id, message)));
+    if (u.telegram_id) {
+      await sendAccountTelegram(u.telegram_id, "Оплата по заказу " + topup.order_code + " отправлена на проверку. Баланс изменится после подтверждения администратором.");
+    }
+    return out(res, 200, { topup, adminNotificationSent: adminDelivery.some(Boolean) });
+  }
+
+  if (path === "/api/admin/wallet/topup-config" && req.method === "GET") {
+    if (!isNettleGroupOrigin(req)) return out(res, 403, { error: "origin_check_failed" });
+    if (!u.is_admin) return out(res, 403, { error: "admin_required" });
+    return out(res, 200, { payment: await loadWalletTopupSettings() });
+  }
+
+  if (path === "/api/admin/wallet/topup-config" && req.method === "POST") {
+    if (!isNettleGroupOrigin(req)) return out(res, 403, { error: "origin_check_failed" });
+    if (!u.is_admin) return out(res, 403, { error: "admin_required" });
+    const d = await readBody(req);
+    const cardDigits = txt(d.cardNumber, 40).replace(/\D/g, "");
+    if (cardDigits.length < 12 || cardDigits.length > 24) {
+      return out(res, 400, { error: "wallet_card_number_invalid" });
+    }
+    const payment = {
+      bankName: txt(d.bankName, 80),
+      cardNumber: cardDigits.replace(/(\d{4})(?=\d)/g, "$1 ").trim(),
+      recipient: txt(d.recipient, 120),
+      instructions: txt(d.instructions, 1000)
+    };
+    if (!payment.bankName || !payment.recipient) {
+      return out(res, 400, { error: "wallet_payment_details_required" });
+    }
+    await pool.query(
+      "INSERT INTO public.site_settings(setting_key,setting_value,updated_by,updated_at) VALUES($1,$2::jsonb,$3,now()) ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_by=EXCLUDED.updated_by,updated_at=now()",
+      [WALLET_TOPUP_SETTING_KEY, JSON.stringify(payment), u.id]
+    );
+    return out(res, 200, { payment, saved: true });
+  }
+
+  if (path === "/api/admin/wallet/topups" && req.method === "GET") {
+    if (!isNettleGroupOrigin(req)) return out(res, 403, { error: "origin_check_failed" });
+    if (!u.is_admin) return out(res, 403, { error: "admin_required" });
+    const result = await pool.query(
+      "SELECT t.id,t.order_code,t.amount_kopecks,t.status,t.payment_reference,t.user_comment,t.admin_comment,t.created_at,t.updated_at,u.id AS user_id,u.telegram_id::text AS telegram_id,u.telegram_username,u.display_name " +
+      "FROM public.wallet_topups t JOIN public.user_profiles u ON u.id=t.user_id " +
+      "WHERE t.status IN ('pending','paid_submitted') ORDER BY t.created_at DESC LIMIT 200"
+    );
+    return out(res, 200, { topups: result.rows });
+  }
+
+  if (path === "/api/admin/wallet/topup-decision" && req.method === "POST") {
+    if (!isNettleGroupOrigin(req)) return out(res, 403, { error: "origin_check_failed" });
+    if (!u.is_admin) return out(res, 403, { error: "admin_required" });
+    const d = await readBody(req);
+    const topupId = Number(d.topupId);
+    const decision = d.decision;
+    const comment = txt(d.comment, 1000);
+    if (!Number.isSafeInteger(topupId) || topupId < 1) return out(res, 400, { error: "topup_id_required" });
+    if (!["approved", "rejected"].includes(decision)) return out(res, 400, { error: "topup_decision_invalid" });
+    if (decision === "rejected" && !comment) return out(res, 400, { error: "rejection_reason_required" });
+
+    const client = await pool.connect();
+    let topup;
+    let balanceAfter = null;
+    try {
+      await client.query("BEGIN");
+      const found = await client.query(
+        "SELECT t.id,t.order_code,t.user_id,t.amount_kopecks,t.status,p.telegram_id::text AS telegram_id,p.display_name,p.telegram_username " +
+        "FROM public.wallet_topups t JOIN public.user_profiles p ON p.id=t.user_id WHERE t.id=$1 FOR UPDATE OF t",
+        [topupId]
+      );
+      if (!found.rowCount) {
+        await client.query("ROLLBACK");
+        return out(res, 404, { error: "topup_not_found" });
+      }
+      topup = found.rows[0];
+      if (topup.status !== "paid_submitted") {
+        await client.query("ROLLBACK");
+        return out(res, 409, { error: "topup_not_marked_as_paid" });
+      }
+      if (decision === "approved") {
+        await client.query(
+          "INSERT INTO public.wallet_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",
+          [topup.user_id]
+        );
+        const balance = await client.query(
+          "UPDATE public.wallet_accounts SET balance_kopecks=balance_kopecks+$1,updated_at=now() WHERE user_id=$2 RETURNING balance_kopecks",
+          [topup.amount_kopecks, topup.user_id]
+        );
+        balanceAfter = balance.rows[0]?.balance_kopecks || "0";
+        await client.query(
+          "INSERT INTO public.wallet_transactions(user_id,amount_kopecks,balance_after_kopecks,transaction_type,reference_type,reference_id,description,created_by) VALUES($1,$2,$3,'topup','wallet_topup',$4,$5,$6)",
+          [topup.user_id, topup.amount_kopecks, balanceAfter, topup.id, "Пополнение баланса по заказу " + topup.order_code, u.id]
+        );
+      }
+      const updated = await client.query(
+        "UPDATE public.wallet_topups SET status=$1,admin_comment=$2,reviewed_by=$3,reviewed_at=now(),updated_at=now() WHERE id=$4 RETURNING id,order_code,amount_kopecks,status,admin_comment,reviewed_at",
+        [decision, comment, u.id, topupId]
+      );
+      topup = updated.rows[0];
+      await client.query("COMMIT");
+    } catch (error) {
+      try { await client.query("ROLLBACK"); } catch (_) {}
+      throw error;
+    } finally {
+      client.release();
+    }
+
+    const userMessage = decision === "approved"
+      ? "✅ Пополнение баланса подтверждено. Заказ: " + topup.order_code + ". Зачислено: " + formatRubFromKopecks(topup.amount_kopecks) + ". Новый баланс: " + formatRubFromKopecks(balanceAfter) + "."
+      : "Пополнение по заказу " + topup.order_code + " отклонено. Причина: " + comment;
+    const telegramSent = topup.telegram_id
+      ? await sendAccountTelegram(topup.telegram_id, userMessage)
+      : false;
+    return out(res, 200, { topup, balanceKopecks: balanceAfter, telegramNotificationSent: telegramSent });
+  }
+
   if (path === "/api/store/purchase" && req.method === "POST") {
     if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
     const d=await readBody(req);
