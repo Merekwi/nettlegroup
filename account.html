@@ -16,14 +16,73 @@
 <div class="account-kicker">NETTLE GROUP · ЛИЧНОЕ ПРОСТРАНСТВО</div><h1>Ваши проекты.<br><em>Ваш доступ.</em></h1><p class="account-intro">Войдите через Google или Telegram, чтобы создавать заявки, видеть статус оплаты и управлять доступами, если у вас есть права администратора.</p>
 <section id="loginPanel" class="account-panel"><h2>Войти или зарегистрироваться</h2><p class="account-muted">Выберите удобный способ входа. Для Telegram мы проверяем подпись виджета на сервере, пароль от аккаунта не требуется.</p><button id="googleLoginBtn" class="account-button secondary" type="button">G&nbsp; Продолжить с Google</button><div class="account-sep"></div><div id="telegramWidget" class="telegram-slot"></div><div id="loginStatus" class="account-status">Telegram: если появится «Bot domain invalid», в @BotFather используйте /setdomain для @Verify_NettleBOT и укажите www.nettlegroup.space без https:// и пути.</div></section>
 <section id="dashboard" class="account-hidden">
+<div class="account-wallet-bar" id="walletBar">
+  <div class="account-wallet-copy">
+    <div class="account-kicker">БАЛАНС АККАУНТА</div>
+    <div class="account-wallet-balance" id="walletBalance">0 ₽</div>
+    <div class="account-muted">Баланс Nettle Group</div>
+  </div>
+  <button id="walletTopupToggle" class="account-wallet-add" type="button" aria-label="Пополнить баланс" title="Пополнить баланс">+</button>
+</div>
+<section id="walletTopupPanel" class="account-panel account-hidden">
+  <div class="account-user">
+    <div><h2>Пополнение баланса</h2><p class="account-muted">Укажите сумму, получите номер заказа и реквизиты для перевода.</p></div>
+    <button id="walletTopupClose" class="account-button secondary" type="button" aria-label="Закрыть">Закрыть</button>
+  </div>
+  <form id="walletTopupForm" class="wallet-topup-form">
+    <label class="account-field">Сумма пополнения, ₽
+      <input id="walletTopupAmount" name="amountRub" type="number" inputmode="numeric" min="100" max="50000" step="1" required placeholder="Например, 500">
+    </label>
+    <div class="account-muted">От 100 до 50 000 ₽. Комиссия банка, если она есть, оплачивается отдельно.</div>
+    <button class="account-button" type="submit">Получить реквизиты</button>
+  </form>
+  <div id="walletTopupInstructions" class="wallet-instructions account-hidden">
+    <div class="wallet-instruction-heading">Перевод по реквизитам</div>
+    <div class="wallet-payment-line"><span>Банк</span><strong id="walletBankName">—</strong></div>
+    <div class="wallet-payment-line"><span>Получатель</span><strong id="walletRecipient">—</strong></div>
+    <div class="wallet-payment-line"><span>Номер карты</span><strong class="wallet-card-number" id="walletCardNumber">—</strong></div>
+    <div class="wallet-order-highlight">
+      <span>Номер заказа</span>
+      <strong id="walletOrderCode">—</strong>
+      <button id="walletCopyOrderBtn" class="account-button secondary" type="button">Скопировать</button>
+    </div>
+    <div class="wallet-transfer-warning">Обязательно укажите номер заказа в комментарии к переводу. Без него администрация может не найти платёж.</div>
+    <p id="walletExtraInstructions" class="account-muted"></p>
+    <label class="account-field">Комментарий или последние цифры операции (необязательно)
+      <input id="walletPaymentReference" maxlength="300" placeholder="Например, последние 4 цифры перевода">
+    </label>
+    <button id="walletMarkPaidBtn" class="account-button" type="button">Я оплатил</button>
+    <button id="walletNewTopupBtn" class="account-button secondary" type="button">Создать ещё одну заявку</button>
+  </div>
+  <div id="walletTopupStatus" class="account-status"></div>
+</section>
 <div class="account-panel account-user"><div><div class="account-kicker">ВЫ ВОШЛИ</div><h2 id="welcomeName" style="margin:8px 0 5px">Личный кабинет</h2><div id="welcomeMeta" class="account-muted"></div></div><button id="logoutBtn" class="account-button secondary">Выйти</button></div>
 <section class="account-panel"><h2>Способы входа</h2><p class="account-muted">При желании привяжите оба способа к одному профилю. Это необязательно: Google и Telegram работают независимо.</p><div class="account-actions"><button id="googleLinkBtn" class="account-button secondary" type="button">Привязать Google</button><button id="linkTelegramBtn" class="account-button secondary" type="button">Привязать Telegram</button></div><div id="telegramLinkWidget" class="telegram-slot account-hidden"></div><div id="identityStatus" class="account-status"></div></section>
 <div class="account-grid">
 <section class="account-panel"><h2>Оформить заявку</h2><form id="orderForm"><label class="account-field">Услуга<select id="serviceSelect" required></select></label><label class="account-field">Способ оплаты<select id="paymentSelect" required></select></label><label class="account-field">Комментарий (необязательно)<textarea id="orderComment" maxlength="1000" placeholder="Дополнительная информация"></textarea></label><button class="account-button" type="submit">Создать заказ</button></form><div id="orderStatus" class="account-status"></div></section>
 <section class="account-panel"><h2>Способы оплаты</h2><div id="paymentInfo" class="account-list"><p class="account-muted">Загрузка…</p></div></section>
 </div>
+<section class="account-panel"><h2>Заявки на пополнение</h2><p class="account-muted">Зачисление происходит только после проверки платежа администратором.</p><div id="walletTopupsList" class="account-list"><p class="account-muted">Загрузка…</p></div></section>
 <section class="account-panel"><h2>Мои заказы</h2><p class="account-muted">После перевода нажмите «Я оплатил». Доступ появится только после проверки администратором.</p><div id="ticketsList" class="account-list"></div></section>
 <section id="adminPanel" class="account-panel account-admin account-hidden"><div class="account-kicker">УПРАВЛЕНИЕ</div><h2 style="margin-top:8px">Панель администратора</h2><p class="account-muted">Решения по платежам, каталог услуг, реквизиты и ручная выдача доступа.</p>
+<div class="account-sep"></div>
+<div class="wallet-admin-settings">
+  <h3>Реквизиты для пополнения баланса</h3>
+  <p class="account-muted">Эти данные увидят пользователи после создания заявки. Номер карты хранится в базе и не размещается в коде сайта.</p>
+  <form id="walletTopupConfigForm" class="account-grid">
+    <label class="account-field">Банк<input name="bankName" id="walletConfigBank" maxlength="80" required placeholder="Название банка"></label>
+    <label class="account-field">Номер карты<input name="cardNumber" id="walletConfigCard" inputmode="numeric" maxlength="40" required placeholder="Номер карты для переводов"></label>
+    <label class="account-field">Получатель<input name="recipient" id="walletConfigRecipient" maxlength="120" required placeholder="Имя получателя"></label>
+    <label class="account-field">Дополнительная инструкция<textarea name="instructions" id="walletConfigInstructions" maxlength="1000" placeholder="Например, переводите точную сумму без округления"></textarea></label>
+    <div><button class="account-button" type="submit">Сохранить реквизиты</button><div id="walletConfigStatus" class="account-status">Загружаем настройки…</div></div>
+  </form>
+</div>
+<div class="account-sep"></div>
+<div>
+  <h3>Заявки на пополнение баланса</h3>
+  <p class="account-muted">Неподтверждённые заявки находятся здесь. Зачисляйте деньги только после проверки реального поступления.</p>
+  <div id="adminWalletTopups" class="account-list"><p class="account-muted">Загрузка…</p></div>
+</div>
 <div class="account-sep"></div><div><h3>Вход через Google</h3><p class="account-muted">Настройка OAuth. Client Secret будет сохранён сервером в зашифрованном виде и не будет отображаться после сохранения.</p><form id="googleConfigForm" class="account-grid"><label class="account-field">Google Client ID<input id="googleClientId" name="clientId" required maxlength="256" placeholder="...apps.googleusercontent.com"></label><label class="account-field">Google Client Secret<input name="clientSecret" type="password" required minlength="8" maxlength="512" autocomplete="new-password" placeholder="Вставь Client Secret из Google Cloud"></label><div><button class="account-button" type="submit">Сохранить настройки Google</button><div id="googleConfigStatus" class="account-status">Проверяем настройки…</div></div></form></div>
 <div class="account-sep"></div>
 <h3>Заявки на оплату</h3><div id="adminTickets" class="account-list"></div>
