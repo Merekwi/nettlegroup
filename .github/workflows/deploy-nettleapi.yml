@@ -445,6 +445,61 @@ jobs:
                   Object.prototype.hasOwnProperty.call(walletData, "topups")) {
                 throw new Error("NettleVPN wallet API must expose an online-SBP balance without manual top-up requests");
               }
+
+              // Nettle Group manual wallet: this account is the seeded administrator (user id 1).
+              const groupWalletResponse = await fetch(customBase + "/api/wallet", {
+                headers: {
+                  Origin: origin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                },
+              });
+              const groupWalletData = await groupWalletResponse.json();
+              if (groupWalletResponse.status !== 200 ||
+                  groupWalletData.topupMode !== "manual" ||
+                  !Array.isArray(groupWalletData.topups) ||
+                  !Number.isFinite(Number(groupWalletData.balanceKopecks))) {
+                throw new Error("Nettle Group wallet API did not return the manual balance and top-up list");
+              }
+
+              const groupTopupConfig = await fetch(customBase + "/api/admin/wallet/topup-config", {
+                headers: {
+                  Origin: origin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                },
+              });
+              const groupTopupConfigData = await groupTopupConfig.json();
+              if (groupTopupConfig.status !== 200 ||
+                  !groupTopupConfigData.payment ||
+                  typeof groupTopupConfigData.payment.cardNumber !== "string") {
+                throw new Error("Nettle Group admin top-up payment settings endpoint failed");
+              }
+
+              const groupAdminTopups = await fetch(customBase + "/api/admin/wallet/topups", {
+                headers: {
+                  Origin: origin,
+                  Cookie: "nettle_session=" + encodeURIComponent(sessionToken),
+                },
+              });
+              const groupAdminTopupsData = await groupAdminTopups.json();
+              if (groupAdminTopups.status !== 200 || !Array.isArray(groupAdminTopupsData.topups)) {
+                throw new Error("Nettle Group admin top-up review queue endpoint failed");
+              }
+
+              const anonymousGroupTopup = await fetch(customBase + "/api/wallet/topups", {
+                method: "POST",
+                headers: { Origin: origin, "Content-Type": "application/json" },
+                body: JSON.stringify({ amountRub: 500 }),
+              });
+              if (anonymousGroupTopup.status !== 401) {
+                throw new Error("Nettle Group wallet top-up creation must reject anonymous users");
+              }
+
+              const anonymousGroupAdminTopups = await fetch(customBase + "/api/admin/wallet/topups", {
+                headers: { Origin: origin },
+              });
+              if (anonymousGroupAdminTopups.status !== 401) {
+                throw new Error("Nettle Group wallet top-up review queue must reject anonymous users");
+              }
               const supportStatusResponse = await fetch(customBase + "/api/support/status", {
                 headers: {
                   Origin: vpnOrigin,
