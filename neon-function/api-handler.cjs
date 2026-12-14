@@ -3949,6 +3949,7 @@ async function main(req,res,forcedPath) {
 
     const client = await pool.connect();
     let topup;
+    let topupUserTelegramId = null;
     let balanceAfter = null;
     try {
       await client.query("BEGIN");
@@ -3962,7 +3963,7 @@ async function main(req,res,forcedPath) {
         return out(res, 404, { error: "topup_not_found" });
       }
       topup = found.rows[0];
-      const topupUserTelegramId = topup.telegram_id;
+      topupUserTelegramId = topup.telegram_id;
       if (topup.status !== "paid_submitted") {
         await client.query("ROLLBACK");
         return out(res, 409, { error: "topup_not_marked_as_paid" });
