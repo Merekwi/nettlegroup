@@ -3962,6 +3962,7 @@ async function main(req,res,forcedPath) {
         return out(res, 404, { error: "topup_not_found" });
       }
       topup = found.rows[0];
+      const topupUserTelegramId = topup.telegram_id;
       if (topup.status !== "paid_submitted") {
         await client.query("ROLLBACK");
         return out(res, 409, { error: "topup_not_marked_as_paid" });
@@ -3997,8 +3998,8 @@ async function main(req,res,forcedPath) {
     const userMessage = decision === "approved"
       ? "✅ Пополнение баланса подтверждено. Заказ: " + topup.order_code + ". Зачислено: " + formatRubFromKopecks(topup.amount_kopecks) + ". Новый баланс: " + formatRubFromKopecks(balanceAfter) + "."
       : "Пополнение по заказу " + topup.order_code + " отклонено. Причина: " + comment;
-    const telegramSent = topup.telegram_id
-      ? await sendAccountTelegram(topup.telegram_id, userMessage)
+    const telegramSent = topupUserTelegramId
+      ? await sendAccountTelegram(topupUserTelegramId, userMessage)
       : false;
     return out(res, 200, { topup, balanceKopecks: balanceAfter, telegramNotificationSent: telegramSent });
   }
