@@ -183,7 +183,7 @@
    const topups=data.topups||[];
    if(!topups.length)wrap.textContent="Заявок на пополнение пока нет.";
    topups.forEach(t=>{
-     const details="Сумма: "+rubFromKopecks(t.amount_kopecks)+"\\nСтатус: "+topupStatusLabel(t.status)+"\\nСоздан: "+new Date(t.created_at).toLocaleString("ru-RU")+(t.admin_comment?"\\nКомментарий администратора: "+t.admin_comment:"");
+     const details="Сумма: "+rubFromKopecks(t.amount_kopecks)+"\nСтатус: "+topupStatusLabel(t.status)+"\nСоздан: "+new Date(t.created_at).toLocaleString("ru-RU")+(t.admin_comment?"\nКомментарий администратора: "+t.admin_comment:"");
      const el=item(t.order_code,details,t.status);
      wrap.appendChild(el);
    });
@@ -200,7 +200,7 @@
      const amount=Number(t.amount_kopecks||0);
      const type=transactionLabels[t.transaction_type]||"Операция";
      const title=t.description||type;
-     const details="Тип: "+type+"\\nБаланс после операции: "+rubFromKopecks(t.balance_after_kopecks)+"\\nДата: "+new Date(t.created_at).toLocaleString("ru-RU");
+     const details="Тип: "+type+"\nБаланс после операции: "+rubFromKopecks(t.balance_after_kopecks)+"\nДата: "+new Date(t.created_at).toLocaleString("ru-RU");
      const el=document.createElement("article");
      el.className="account-item wallet-transaction-item";
      const copy=document.createElement("div");
