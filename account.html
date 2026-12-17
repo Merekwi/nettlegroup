@@ -185,6 +185,21 @@
    topups.forEach(t=>{
      const details="Сумма: "+rubFromKopecks(t.amount_kopecks)+"\nСтатус: "+topupStatusLabel(t.status)+"\nСоздан: "+new Date(t.created_at).toLocaleString("ru-RU")+(t.admin_comment?"\nКомментарий администратора: "+t.admin_comment:"");
      const el=item(t.order_code,details,t.status);
+     if(t.status==="pending"){
+       const snapshot=t.payment_snapshot&&typeof t.payment_snapshot==="object"&&t.payment_snapshot.cardNumber
+         ? t.payment_snapshot
+         : data.topupPayment;
+       if(snapshot&&snapshot.cardNumber){
+         const actions=document.createElement("div");actions.className="account-actions";
+         const resume=document.createElement("button");resume.className="account-button secondary";resume.type="button";resume.textContent="Показать реквизиты";
+         resume.addEventListener("click",()=>{
+           $("walletTopupInstructions").dataset.active="true";
+           showWalletTopupInstructions({topup:t,payment:snapshot});
+           $("walletTopupPanel").scrollIntoView({behavior:"smooth",block:"start"});
+         });
+         actions.appendChild(resume);el.appendChild(actions);
+       }
+     }
      wrap.appendChild(el);
    });
 
@@ -288,6 +303,7 @@
    $("walletTopupForm").reset();
    $("walletMarkPaidBtn").dataset.topupId="";
    $("walletMarkPaidBtn").disabled=false;
+   delete $("walletTopupInstructions").dataset.active;
    status("walletTopupStatus","");
  }
  async function refresh(){
