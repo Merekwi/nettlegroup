@@ -3793,7 +3793,7 @@ async function main(req,res,forcedPath) {
     }
     const [topups, payment] = await Promise.all([
       pool.query(
-        "SELECT id,order_code,amount_kopecks,status,payment_reference,admin_comment,created_at,updated_at FROM public.wallet_topups WHERE user_id=$1 ORDER BY created_at DESC LIMIT 30",
+        "SELECT id,order_code,amount_kopecks,status,payment_reference,admin_comment,payment_snapshot,created_at,updated_at FROM public.wallet_topups WHERE user_id=$1 ORDER BY created_at DESC LIMIT 30",
         [u.id]
       ),
       loadWalletTopupSettings()
@@ -3827,8 +3827,8 @@ async function main(req,res,forcedPath) {
         [u.id]
       );
       const created = await client.query(
-        "INSERT INTO public.wallet_topups(order_code,user_id,amount_kopecks,status,user_comment) VALUES($1,$2,$3,'pending',$4) RETURNING id,order_code,amount_kopecks,status,created_at",
-        [orderCode, u.id, amountRub * 100, "Создано в личном кабинете Nettle Group"]
+        "INSERT INTO public.wallet_topups(order_code,user_id,amount_kopecks,status,payment_snapshot,user_comment) VALUES($1,$2,$3,'pending',$4::jsonb,$5) RETURNING id,order_code,amount_kopecks,status,created_at",
+        [orderCode, u.id, amountRub * 100, JSON.stringify(payment), "Создано в личном кабинете Nettle Group"]
       );
       topup = created.rows[0];
       await client.query("COMMIT");
@@ -3988,6 +3988,10 @@ async function main(req,res,forcedPath) {
         [decision, comment, u.id, topupId]
       );
       topup = updated.rows[0];
+      await client.query(
+        "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'wallet_topup',$3,$4::jsonb)",
+        [u.id, "wallet_topup_" + decision, String(topupId), JSON.stringify({ orderCode: topup.order_code, amountKopecks: String(topup.amount_kopecks), decision, comment })]
+      );
       await client.query("COMMIT");
     } catch (error) {
       try { await client.query("ROLLBACK"); } catch (_) {}
