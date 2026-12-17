@@ -112,6 +112,54 @@ CREATE TABLE IF NOT EXISTS public.site_settings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+
+-- Nettle Group wallet: balances are integer kopecks, never floating-point rubles.
+CREATE TABLE IF NOT EXISTS public.wallet_accounts (
+  user_id BIGINT PRIMARY KEY REFERENCES public.user_profiles(id) ON DELETE RESTRICT,
+  balance_kopecks BIGINT NOT NULL DEFAULT 0 CHECK (balance_kopecks >= 0),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.wallet_topups (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  order_code TEXT NOT NULL UNIQUE,
+  user_id BIGINT NOT NULL REFERENCES public.user_profiles(id) ON DELETE RESTRICT,
+  amount_kopecks BIGINT NOT NULL CHECK (amount_kopecks >= 10000 AND amount_kopecks <= 5000000),
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending','paid_submitted','approved','rejected','cancelled')),
+  payment_reference TEXT NOT NULL DEFAULT '',
+  user_comment TEXT NOT NULL DEFAULT '',
+  admin_comment TEXT NOT NULL DEFAULT '',
+  payment_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+  reviewed_by BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  reviewed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.wallet_transactions (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES public.user_profiles(id) ON DELETE RESTRICT,
+  amount_kopecks BIGINT NOT NULL CHECK (amount_kopecks <> 0),
+  balance_after_kopecks BIGINT NOT NULL CHECK (balance_after_kopecks >= 0),
+  transaction_type TEXT NOT NULL CHECK (transaction_type IN ('topup','purchase','refund','adjustment')),
+  reference_type TEXT,
+  reference_id BIGINT,
+  description TEXT NOT NULL DEFAULT '',
+  created_by BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS wallet_topups_user_created_idx
+  ON public.wallet_topups(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS wallet_topups_status_created_idx
+  ON public.wallet_topups(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS wallet_transactions_user_created_idx
+  ON public.wallet_transactions(user_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS wallet_transactions_wallet_topup_unique_idx
+  ON public.wallet_transactions(reference_id)
+  WHERE reference_type='wallet_topup' AND reference_id IS NOT NULL AND transaction_type='topup';
+
 CREATE TABLE IF NOT EXISTS public.audit_logs (
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   actor_user_id BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL,
