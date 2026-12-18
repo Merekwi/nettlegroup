@@ -80,6 +80,20 @@ jobs:
           set -euo pipefail
           npm install --global esbuild
           echo "NEON_ESBUILD_PATH=$(command -v esbuild)" >> "$GITHUB_ENV"
+      - name: Bundle API with PostgreSQL driver included
+        working-directory: neon-function
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --package-lock=false esbuild pg
+          ./node_modules/.bin/esbuild api-handler.cjs --bundle --platform=node --format=cjs --target=node24 --minify --legal-comments=none --outfile=api-handler.bundle.cjs
+          node --check api-handler.bundle.cjs
+          test -s api-handler.bundle.cjs
+          if grep -Eq 'require\\(["\\x27]pg["\\x27]\\)' api-handler.bundle.cjs; then
+            echo "::error::PostgreSQL driver was not bundled into the Neon Function."
+            exit 1
+          fi
+
       - name: Deploy the API Function directly
         shell: bash
         run: |
