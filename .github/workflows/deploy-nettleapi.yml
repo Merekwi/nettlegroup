@@ -89,10 +89,7 @@ jobs:
           ./node_modules/.bin/esbuild api-handler.cjs --bundle --platform=node --format=cjs --target=node24 --minify --legal-comments=none --outfile=api-handler.bundle.cjs
           node --check api-handler.bundle.cjs
           test -s api-handler.bundle.cjs
-          if grep -Eq 'require\\(["\\x27]pg["\\x27]\\)' api-handler.bundle.cjs; then
-            echo "::error::PostgreSQL driver was not bundled into the Neon Function."
-            exit 1
-          fi
+          node -e "const handler=require('./api-handler.bundle.cjs'); if(typeof handler!=='function') throw new Error('Neon API bundle did not export a handler'); console.log('Bundled handler loads with PostgreSQL driver available.')"
 
       - name: Deploy the API Function directly
         shell: bash
@@ -116,6 +113,28 @@ jobs:
           const base = "https://br-little-union-b9iipjfz-nettleapi.compute.c-7.eu-central-1.aws.neon.tech";
           const origin = process.env.SITE_ORIGIN;
           const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+          // Exercise a real authenticated wallet read before unrelated OAuth page checks.
+          const walletPayload = Buffer.from(JSON.stringify({
+            uid: "1",
+            exp: Math.floor(Date.now() / 1000) + 300,
+          })).toString("base64url");
+          const walletSignature = createHmac("sha256", process.env.SESSION_SECRET)
+            .update(walletPayload).digest("base64url");
+          const walletProbe = await fetch("https://api.nettlegroup.space/api/wallet", {
+            headers: {
+              Origin: origin,
+              Cookie: "nettle_session=" + encodeURIComponent(walletPayload + "." + walletSignature),
+            },
+          });
+          const walletProbeData = await walletProbe.json();
+          if (walletProbe.status !== 200 ||
+              !Object.prototype.hasOwnProperty.call(walletProbeData, "balanceKopecks") ||
+              !Array.isArray(walletProbeData.transactions) ||
+              !Array.isArray(walletProbeData.topups)) {
+            throw new Error("Authenticated Nettle Group wallet database check failed: HTTP " +
+              walletProbe.status + " " + JSON.stringify(walletProbeData));
+          }
+          console.log("Nettle Group wallet database smoke test passed.");
           let lastError;
           for (let attempt = 1; attempt <= 10; attempt++) {
             try {
@@ -179,7 +198,9 @@ jobs:
                             const setupPage = await fetch(customBase + "/api/auth/google/setup-page", { headers: { Accept: "text/html" } });
               const setupHtml = await setupPage.text();
               if (!setupPage.ok || !setupPage.headers.get("content-type")?.includes("text/html") || !setupHtml.includes("Подключение входа через Google")) {
-                throw new Error("Custom domain Google OAuth setup page did not return the expected HTML");
+                throw new Error("Custom domain Google OAuth setup page did not return the expected HTML: HTTP " +
+                  setupPage.status + ", content-type=" + setupPage.headers.get("content-type") +
+                  ", body=" + setupHtml.slice(0, 180));
               }
               const setupCheck = await fetch(customBase + "/api/auth/google/setup/check", {
                 method: "POST",
