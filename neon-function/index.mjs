@@ -1,4 +1,4 @@
-import handler from "./api-handler.cjs";
+import handler from "./api-handler.bundle.cjs";
 
 export default {
   async fetch(request) {
