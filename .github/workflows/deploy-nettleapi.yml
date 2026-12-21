@@ -28,6 +28,8 @@ jobs:
       SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
       ERO_SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
       SITE_ORIGIN: ${{ secrets.SITE_ORIGIN }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      OPENROUTER_MODEL: ${{ secrets.OPENROUTER_MODEL }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -91,26 +93,53 @@ jobs:
           test -s api-handler.bundle.cjs
           node -e "const handler=require('./api-handler.bundle.cjs'); if(typeof handler!=='function') throw new Error('Neon API bundle did not export a handler'); console.log('Bundled handler loads with PostgreSQL driver available.')"
 
-      - name: Deploy the API Function directly
+      - name: Prepare database connection URLs
         shell: bash
         run: |
           set -euo pipefail
-          neon functions deploy nettleapi \
-            --src neon-function \
-            --project-id dry-shape-51006688 \
-            --branch br-little-union-b9iipjfz \
-            --env "TELEGRAM_BOT_TOKEN=$TELEGRAM_BOT_TOKEN" \
-            --env "INITIAL_ADMIN_TELEGRAM_ID=$INITIAL_ADMIN_TELEGRAM_ID" \
-            --env "SESSION_SECRET=$SESSION_SECRET" \
-            --env "ERO_SESSION_SECRET=$ERO_SESSION_SECRET" \
+          # Keep the application database in the original project. Only the API runtime moves.
+          DATABASE_URL="$(neon connection-string br-little-union-b9iipjfz --project-id dry-shape-51006688 --database-name nettle_main --role-name nettle_owner --pooled)"
+          PRESIDENTIAL_DATABASE_URL="$(neon connection-string br-sweet-glitter-aklm9gv8 --project-id wandering-pine-73026188 --database-name neondb --role-name presidentapi --pooled)"
+          if [ -z "$DATABASE_URL" ] || [ -z "$PRESIDENTIAL_DATABASE_URL" ]; then
+            echo "::error::Could not retrieve the existing Nettle or Presidential database connection string."
+            exit 1
+          fi
+          {
+            echo "DATABASE_URL=$DATABASE_URL"
+            echo "PRESIDENTIAL_DATABASE_URL=$PRESIDENTIAL_DATABASE_URL"
+          } >> "$GITHUB_ENV"
+
+      - name: Deploy the API Function to the dedicated runtime project
+        shell: bash
+        run: |
+          set -euo pipefail
+          deploy_args=(
+            nettleapi
+            --src neon-function
+            --project-id square-rice-87061373
+            --branch br-patient-mouse-bggcjmlh
+            --env "DATABASE_URL=$DATABASE_URL"
+            --env "PRESIDENTIAL_DATABASE_URL=$PRESIDENTIAL_DATABASE_URL"
+            --env "TELEGRAM_BOT_TOKEN=$TELEGRAM_BOT_TOKEN"
+            --env "INITIAL_ADMIN_TELEGRAM_ID=$INITIAL_ADMIN_TELEGRAM_ID"
+            --env "SESSION_SECRET=$SESSION_SECRET"
+            --env "ERO_SESSION_SECRET=$ERO_SESSION_SECRET"
             --env "SITE_ORIGIN=$SITE_ORIGIN"
+          )
+          if [ -n "${OPENROUTER_API_KEY:-}" ]; then
+            deploy_args+=(--env "OPENROUTER_API_KEY=$OPENROUTER_API_KEY")
+          fi
+          if [ -n "${OPENROUTER_MODEL:-}" ]; then
+            deploy_args+=(--env "OPENROUTER_MODEL=$OPENROUTER_MODEL")
+          fi
+          neon functions deploy "${deploy_args[@]}"
 
       - name: Smoke test API CORS and session endpoint
         shell: bash
         run: |
           node --input-type=module <<'NODE'
           import { createHash, createHmac } from "node:crypto";
-          const base = "https://br-little-union-b9iipjfz-nettleapi.compute.c-7.eu-central-1.aws.neon.tech";
+          const base = "https://br-patient-mouse-bggcjmlh-nettleapi.compute.c-9.eu-central-1.aws.neon.tech";
           const origin = process.env.SITE_ORIGIN;
           const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
           // Exercise a real authenticated wallet read before unrelated OAuth page checks.
