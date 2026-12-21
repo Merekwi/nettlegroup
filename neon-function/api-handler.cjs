@@ -756,7 +756,7 @@ async function supportAssistantRespond({ticketId,userId,userText,source="web",te
           pool.query("SELECT display_name,created_at FROM public.user_profiles WHERE id=$1",[userId]),
           pool.query("SELECT balance_kopecks,updated_at FROM public.wallet_accounts WHERE user_id=$1",[userId]),
           pool.query(
-            "SELECT g.id,g.starts_at,g.expires_at,g.status,g.device_limit,g.term_months,s.title AS service_title FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE g.user_id=$1 ORDER BY CASE WHEN g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) THEN 0 ELSE 1 END,g.created_at DESC LIMIT 1",
+            "SELECT g.id,g.starts_at,g.expires_at,g.status,g.device_limit,g.term_months,s.title AS service_title FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE g.user_id=$1 AND s.slug='prohod' ORDER BY CASE WHEN g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) THEN 0 ELSE 1 END,g.created_at DESC LIMIT 1",
             [userId]
           ),
           pool.query("SELECT amount_kopecks,status,created_at FROM public.wallet_topups WHERE user_id=$1 ORDER BY created_at DESC LIMIT 5",[userId]),
@@ -961,7 +961,7 @@ async function processSupportTelegramUpdate(update,config) {
     }
     const grant=await pool.query(
       "SELECT g.expires_at,g.device_limit,s.title FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id "+
-      "WHERE g.user_id=$1 AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) "+
+      "WHERE g.user_id=$1 AND s.slug='prohod' AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) "+
       "ORDER BY g.expires_at DESC NULLS FIRST,g.created_at DESC LIMIT 1",[profile.rows[0].id]);
     if(!grant.rowCount) {
       await supportBotSend(config.token,chatId,"У тебя пока нет активной подписки. Выбери тариф в мини-приложении.",vpnMiniAppKeyboard("store"));
@@ -3456,7 +3456,7 @@ async function main(req,res,forcedPath) {
       await c.query("BEGIN");
       await c.query("SELECT pg_advisory_xact_lock($1::bigint)",[grantId]);
       const grantResult=await c.query(
-        "SELECT id,expires_at,device_limit,status FROM public.service_grants WHERE id=$1 AND status='active' AND starts_at<=now() AND (expires_at IS NULL OR expires_at>now()) FOR UPDATE",
+        "SELECT id,expires_at,device_limit,status FROM public.service_grants WHERE id=$1 AND service_id=(SELECT id FROM public.service_catalog WHERE slug='prohod') AND status='active' AND starts_at<=now() AND (expires_at IS NULL OR expires_at>now()) FOR UPDATE",
         [grantId]
       );
       if(!grantResult.rowCount) {
@@ -3528,7 +3528,7 @@ async function main(req,res,forcedPath) {
 
   if (path === "/api/store/products" && req.method === "GET") {
     const [services,locations,panel] = await Promise.all([
-      pool.query("SELECT id,slug,title,description,price_label,price_kopecks,duration_days FROM public.service_catalog WHERE is_active=true AND price_kopecks>0 ORDER BY sort_order,id"),
+      pool.query("SELECT id,slug,title,description,price_label,price_kopecks,duration_days FROM public.service_catalog WHERE is_active=true AND price_kopecks>0 AND slug='prohod' ORDER BY sort_order,id"),
       pool.query("SELECT slug,country_code,country_name,city,is_demo,is_connectable FROM public.vpn_locations WHERE is_active=true ORDER BY sort_order,slug"),
       loadVpnPanelConfig()
     ]);
@@ -3626,7 +3626,7 @@ async function main(req,res,forcedPath) {
     return out(res,200,{ok:true});
   }
   if (path === "/api/services" && req.method === "GET") {
-    const r=await pool.query("SELECT id,slug,title,description,price_label,duration_days FROM public.service_catalog WHERE is_active=true ORDER BY sort_order,id");
+    const r=await pool.query("SELECT id,slug,title,description,price_label,price_kopecks,duration_days FROM public.service_catalog WHERE is_active=true AND slug<>'prohod' ORDER BY sort_order,id");
     return out(res,200,{services:r.rows});
   }
 
@@ -3640,6 +3640,135 @@ async function main(req,res,forcedPath) {
   const u=await userFor(req);
   if (!u) return out(res,401,{error:"authentication_required"});
   if (path.startsWith("/api/admin/") && !u.is_admin) return out(res,403,{error:"admin_required"});
+
+
+  if (path === "/api/services/purchase" && req.method === "POST") {
+    if (!isNettleGroupOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),serviceId=Number(d.serviceId),requestKey=String(d.requestKey||"");
+    if (!Number.isSafeInteger(serviceId)||serviceId<1) return out(res,400,{error:"service_id_required"});
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestKey))
+      return out(res,400,{error:"purchase_request_key_invalid"});
+
+    const client=await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const service=await client.query(
+        "SELECT id,slug,title,price_label,price_kopecks,duration_days FROM public.service_catalog "+
+        "WHERE id=$1 AND slug='palitra-pass' AND is_active=true AND price_kopecks>0 AND duration_days>0 FOR SHARE",
+        [serviceId]
+      );
+      if (!service.rowCount) {
+        await client.query("ROLLBACK");
+        return out(res,404,{error:"service_not_available"});
+      }
+      const product=service.rows[0];
+      const price=Number(product.price_kopecks),durationDays=Number(product.duration_days);
+      if (!Number.isSafeInteger(price)||price<1||!Number.isInteger(durationDays)||durationDays<1) {
+        await client.query("ROLLBACK");
+        return out(res,409,{error:"service_configuration_invalid"});
+      }
+
+      await client.query(
+        "INSERT INTO public.wallet_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",
+        [u.id]
+      );
+      const wallet=await client.query(
+        "SELECT balance_kopecks FROM public.wallet_accounts WHERE user_id=$1 FOR UPDATE",
+        [u.id]
+      );
+
+      const previous=await client.query(
+        "SELECT p.service_id,p.amount_kopecks,p.created_at,g.id AS grant_id,g.starts_at,g.expires_at,g.status,"+
+        "w.balance_kopecks,s.title AS product_title,s.price_label,s.duration_days "+
+        "FROM public.wallet_service_purchases p "+
+        "JOIN public.service_grants g ON g.id=p.service_grant_id "+
+        "JOIN public.service_catalog s ON s.id=p.service_id "+
+        "JOIN public.wallet_accounts w ON w.user_id=p.user_id "+
+        "WHERE p.user_id=$1 AND p.request_key=$2",
+        [u.id,requestKey]
+      );
+      if (previous.rowCount) {
+        const old=previous.rows[0];
+        if (String(old.service_id)!==String(product.id)) {
+          await client.query("ROLLBACK");
+          return out(res,409,{error:"purchase_request_key_conflict"});
+        }
+        await client.query("COMMIT");
+        return out(res,200,{
+          alreadyProcessed:true,
+          purchase:{
+            id:old.grant_id,product:old.product_title,priceKopecks:Number(old.amount_kopecks),
+            priceLabel:old.price_label,durationDays:Number(old.duration_days),
+            grant:{id:old.grant_id,starts_at:old.starts_at,expires_at:old.expires_at,status:old.status}
+          },
+          balanceKopecks:old.balance_kopecks
+        });
+      }
+
+      const balance=Number(wallet.rows[0]?.balance_kopecks||0);
+      if (balance<price) {
+        await client.query("ROLLBACK");
+        return out(res,409,{error:"insufficient_balance",balanceKopecks:balance,requiredKopecks:price});
+      }
+
+      const schedule=await client.query(
+        "SELECT MAX(expires_at) FILTER (WHERE expires_at>now()) AS next_start,"+
+        "COALESCE(BOOL_OR(expires_at IS NULL),false) AS has_permanent "+
+        "FROM public.service_grants WHERE user_id=$1 AND service_id=$2 AND status='active'",
+        [u.id,product.id]
+      );
+      if (schedule.rows[0]?.has_permanent) {
+        await client.query("ROLLBACK");
+        return out(res,409,{error:"permanent_access_already_active"});
+      }
+
+      const charged=await client.query(
+        "UPDATE public.wallet_accounts SET balance_kopecks=balance_kopecks-$2,updated_at=now() "+
+        "WHERE user_id=$1 AND balance_kopecks>=$2 RETURNING balance_kopecks",
+        [u.id,price]
+      );
+      if (!charged.rowCount) {
+        await client.query("ROLLBACK");
+        return out(res,409,{error:"insufficient_balance",balanceKopecks:balance,requiredKopecks:price});
+      }
+
+      const grantResult=await client.query(
+        "INSERT INTO public.service_grants(user_id,service_id,starts_at,expires_at,status,note,device_limit,term_months) "+
+        "VALUES($1,$2,GREATEST(COALESCE($3::timestamptz,now()),now()),"+
+        "GREATEST(COALESCE($3::timestamptz,now()),now())+($4::int*INTERVAL '1 day'),'active',$5,4,1) "+
+        "RETURNING id,starts_at,expires_at,status",
+        [u.id,product.id,schedule.rows[0].next_start||null,""+durationDays,"Оплачено с баланса · "+product.title]
+      );
+      const grant=grantResult.rows[0];
+      await client.query(
+        "INSERT INTO public.wallet_service_purchases(user_id,service_id,service_grant_id,request_key,amount_kopecks) "+
+        "VALUES($1,$2,$3,$4,$5)",
+        [u.id,product.id,grant.id,requestKey,price]
+      );
+      await client.query(
+        "INSERT INTO public.wallet_transactions(user_id,amount_kopecks,balance_after_kopecks,transaction_type,reference_type,reference_id,description) "+
+        "VALUES($1,$2,$3,'purchase','service_purchase',$4,$5)",
+        [u.id,-price,charged.rows[0].balance_kopecks,grant.id,""+product.title+" · "+durationDays+" дней"]
+      );
+      await client.query(
+        "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) "+
+        "VALUES($1,'wallet_service_purchased','service_grant',$2,$3::jsonb)",
+        [u.id,String(grant.id),JSON.stringify({serviceId:product.id,serviceSlug:product.slug,requestKey,priceKopecks:price,durationDays})]
+      );
+      await client.query("COMMIT");
+      return out(res,200,{
+        alreadyProcessed:false,
+        purchase:{
+          id:grant.id,product:product.title,priceKopecks:price,priceLabel:product.price_label,
+          durationDays,grant
+        },
+        balanceKopecks:charged.rows[0].balance_kopecks
+      });
+    } catch(error) {
+      try { await client.query("ROLLBACK"); } catch (_) {}
+      throw error;
+    } finally { client.release(); }
+  }
 
   if (path === "/api/tickets" && req.method === "GET") {
     const r=u.is_admin
@@ -3666,11 +3795,13 @@ async function main(req,res,forcedPath) {
     if (!Number.isSafeInteger(sid)||sid<1||!Number.isSafeInteger(mid)||mid<1)
       return out(res,400,{error:"service_and_payment_method_required"});
     const [service,method]=await Promise.all([
-      pool.query("SELECT id,price_label FROM public.service_catalog WHERE id=$1 AND is_active=true",[sid]),
+      pool.query("SELECT id,slug,price_label FROM public.service_catalog WHERE id=$1 AND is_active=true",[sid]),
       pool.query("SELECT id FROM public.payment_methods WHERE id=$1 AND is_active=true",[mid])
     ]);
     if(!service.rowCount||!method.rowCount)
       return out(res,400,{error:"service_or_payment_method_unavailable"});
+    if(service.rows[0].slug==="palitra-pass")
+      return out(res,409,{error:"wallet_purchase_required"});
     const orderCode="NG-"+crypto.randomBytes(6).toString("hex").toUpperCase();
     const created=await pool.query(
       "INSERT INTO public.payment_tickets(order_code,user_id,service_id,payment_method_id,amount_label,user_comment) "+
@@ -4206,8 +4337,8 @@ async function main(req,res,forcedPath) {
       }
 
       const current=await c.query(
-        "SELECT id,expires_at FROM public.service_grants WHERE user_id=$1 AND status='active' AND starts_at<=now() AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at DESC NULLS FIRST,created_at DESC LIMIT 1 FOR UPDATE",
-        [u.id]
+        "SELECT id,expires_at FROM public.service_grants WHERE user_id=$1 AND service_id=$2 AND status='active' AND starts_at<=now() AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at DESC NULLS FIRST,created_at DESC LIMIT 1 FOR UPDATE",
+        [u.id,serviceId]
       );
       let grant;
       const oldExpiry=current.rowCount?current.rows[0].expires_at:null;
@@ -4337,7 +4468,7 @@ async function main(req,res,forcedPath) {
   if (path === "/api/vpn/dashboard" && req.method === "GET") {
     const [locations,grants,panel]=await Promise.all([
       pool.query("SELECT slug,country_code,country_name,city,is_demo,is_connectable FROM public.vpn_locations WHERE is_active=true ORDER BY sort_order,slug"),
-      pool.query("SELECT g.id,g.starts_at,g.expires_at,g.status,g.device_limit,g.term_months,s.title AS service_title,s.price_label,s.duration_days FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE g.user_id=$1 AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) ORDER BY g.expires_at DESC NULLS FIRST,g.created_at DESC LIMIT 1",[u.id]),
+      pool.query("SELECT g.id,g.starts_at,g.expires_at,g.status,g.device_limit,g.term_months,s.title AS service_title,s.price_label,s.duration_days FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE g.user_id=$1 AND s.slug='prohod' AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) ORDER BY g.expires_at DESC NULLS FIRST,g.created_at DESC LIMIT 1",[u.id]),
       loadVpnPanelConfig()
     ]);
     const subscription=grants.rows[0]||null;
