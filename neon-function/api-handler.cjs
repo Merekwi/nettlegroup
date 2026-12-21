@@ -790,7 +790,7 @@ async function processNettleGroupAdminBotUpdate(update,config) {
   if(callback) {
     const data=String(callback.data||"");
     try {
-      let notice="Готово.";
+      let notice="Готово.",actionCommitted=false;
       if(data==="ng:summary") {
         const s=await groupAdminBotSummary();
         const body=formatGroupAdminBotSummary(s);
@@ -876,6 +876,7 @@ async function processNettleGroupAdminBotUpdate(update,config) {
         } else {
           const decision=action==="confirm-approve"?"approved":"rejected";
           const result=await groupAdminBotReviewTopup(actor.id,topupId,decision);
+          actionCommitted=true;
           notice=decision==="approved"?"Зачислено "+formatRubFromKopecks(result.amountKopecks):"Пополнение отклонено";
           await supportBotRequest(config.token,"editMessageText",{
             chat_id:chatId,message_id:callback.message.message_id,
@@ -898,45 +899,26 @@ async function processNettleGroupAdminBotUpdate(update,config) {
           if(!changed.rowCount)throw new Error("grant_not_found_or_not_allowed");
           await client.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'admin_bot_grant_revoked','service_grant',$2,$3::jsonb)",[actor.id,String(grantId),JSON.stringify({targetUserId:changed.rows[0].user_id,source:"telegram_admin_bot"})]);
           await client.query("COMMIT");
+          actionCommitted=true;
         } catch(error) {
-          try { await client.query("ROLLBACK"); } catch(_) {}
-          throw error;
-        } finally { client.release(); }
-        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:"Доступ #"+grantId+" отозван.",reply_markup:{inline_keyboard:[]}});
-        notice="Доступ отозван";
-      } else if(data.startsWith("ng:service:set:")) {
-        const m=data.match(/^ng:service:set:(\d+):(0|1)$/);
-        if(!m)throw new Error("invalid_service_id");
-        const serviceId=Number(m[1]),desiredActive=m[2]==="1";
-        const client=await pool.connect();
-        let service;
-        try {
-          await client.query("BEGIN");
-          const found=await client.query("SELECT id,title,is_active FROM public.service_catalog WHERE id=$1 AND slug NOT IN ('prohod','nettlevpn') FOR UPDATE",[serviceId]);
-          if(!found.rowCount)throw new Error("service_not_found_or_not_allowed");
-          const current=found.rows[0];
-          if(current.is_active!==desiredActive) {
-            const changed=await client.query("UPDATE public.service_catalog SET is_active=$2,updated_at=now() WHERE id=$1 RETURNING id,title,is_active",[serviceId,desiredActive]);
-            service=changed.rows[0];
-            await client.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'admin_bot_service_toggled','service_catalog',$2,$3::jsonb)",[actor.id,String(serviceId),JSON.stringify({active:desiredActive,previousActive:current.is_active,source:"telegram_admin_bot"})]);
-          } else service=current;
-          await client.query("COMMIT");
-        } catch(error) {
-          try { await client.query("ROLLBACK"); } catch(_) {}
-          throw error;
-        } finally { client.release(); }
-        notice=service.title+(service.is_active?" включена":" выключена");
-        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:"Услуга «"+service.title+"»: "+(service.is_active?"активна":"выключена")});
-      } else {
-        notice="Неизвестная команда";
-      }
-      if(callback.id&&!String(callback.id).startsWith("cmd_"))await supportBotRequest(config.token,"answerCallbackQuery",{callback_query_id:callback.id,text:notice});
-    } catch(error) {
       if(callback.id&&!String(callback.id).startsWith("cmd_")) {
-        const callbackText=error.message==="topup_not_marked_as_paid"?"Заявка уже обработана или больше не ожидает проверки":
+        const callbackText=actionCommitted?"Изменение сохранено, но не удалось обновить сообщение. Открой список заново.":
+          error.message==="topup_not_marked_as_paid"?"Заявка уже обработана или больше не ожидает проверки":
           error.message==="topup_not_found"?"Заявка не найдена":
           error.message==="grant_not_found_or_not_allowed"?"Доступ уже не действует или не может быть отозван здесь":
           "Не удалось выполнить действие";
+        if(error.message==="topup_not_marked_as_paid") {
+          try {
+            const id=Number(String(callback.data||"").match(/(\d+)$/)?.[1]||0);
+            const state=await pool.query("SELECT order_code,status FROM public.wallet_topups WHERE id=$1",[id]);
+            const status=state.rows[0]?.status;
+            const label={pending:"ожидает оплаты",paid_submitted:"ожидает проверки",approved:"уже зачислено",rejected:"отклонено",cancelled:"отменено"}[status]||"не найдена";
+            await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:"Заявка "+(state.rows[0]?.order_code||"")+" · "+label+". Повторное действие недоступно.",reply_markup:{inline_keyboard:[]}});
+          } catch(editError) { console.warn("[group-admin-bot] stale top-up button cleanup failed:",editError.message); }
+        } else if(error.message==="grant_not_found_or_not_allowed") {
+          try { await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:"Доступ уже не действует или не может быть отозван через эту панель.",reply_markup:{inline_keyboard:[]}}); }
+          catch(editError) { console.warn("[group-admin-bot] stale grant button cleanup failed:",editError.message); }
+        }
         try { await supportBotRequest(config.token,"answerCallbackQuery",{callback_query_id:callback.id,text:callbackText,show_alert:true}); }
         catch(telegramError) { console.warn("[group-admin-bot] callback answer failed:",telegramError.message); }
       }
@@ -992,7 +974,7 @@ async function processNettleGroupAdminBotUpdate(update,config) {
     return;
   }
   if(command==="/admins") {
-    const result=await pool.query("SELECT id,display_name,telegram_username,telegram_id::text AS telegram_id,email,google_sub IS NOT NULL AS google_linked FROM public.user_profiles WHERE is_admin=true ORDER BY id");
+    const result=await pool.query("SELECT id,display_name,telegram_username,telegram_id::text AS telegram_id,google_sub IS NOT NULL AS google_linked FROM public.user_profiles WHERE is_admin=true ORDER BY id");
     const adminList=result.rows.map(admin=>
       "• "+(admin.telegram_username?"@"+admin.telegram_username:(admin.display_name||"Аккаунт"))+
       " · профиль #"+admin.id+
