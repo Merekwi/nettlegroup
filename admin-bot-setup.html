@@ -19,7 +19,7 @@
  <a class="brand" href="admin-panel.html"><img src="nettle-logo.webp?v=1" alt=""><span>NETTLE GROUP<small>BOT CONNECTION</small></span></a>
  <div class="eyebrow">ONE-TIME ADMIN SETUP</div>
  <h1>Подключить Telegram-бота</h1>
- <p class="lead">Вставь токен, который выдал @BotFather. Сервер проверит бота, зарегистрирует защищённый webhook и включит команды администрирования.</p>
+ <p class="lead">Создай отдельного бота через @BotFather и вставь его токен сюда. Не используй @Verify_NettleBOT: он нужен для существующих сервисов NettleVPN. Сервер проверит нового бота, зарегистрирует защищённый webhook и включит команды администрирования.</p>
  <div class="notice">Страница доступна только после входа в аккаунт администратора @merekwi. Токен передаётся по HTTPS, шифруется на сервере и не публикуется в GitHub или HTML. После сохранения поле очищается.</div>
  <div id="botState" class="notice">Проверяем подключение…</div>
  <form id="botSetupForm">
@@ -67,7 +67,7 @@
   }catch(err){
    const messages={
     telegram_bot_token_invalid:"Некорректный формат токена.",
-    telegram_bot_token_rejected:"Telegram не принял этот токен. Проверь его в BotFather.",
+    telegram_bot_token_rejected:"Telegram не принял этот токен. Проверь его в BotFather.",\n    telegram_bot_reserved_for_existing_service:"Этот бот уже используется другим сервисом Nettle. Создай отдельного бота через @BotFather.",
     telegram_bot_identity_invalid:"Telegram не вернул данные бота.",
     telegram_webhook_registration_failed:"Бот сохранён, но Telegram не подтвердил webhook. Повтори настройку тем же токеном."
    };
