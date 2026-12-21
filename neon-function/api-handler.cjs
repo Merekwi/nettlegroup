@@ -724,6 +724,25 @@ async function groupAdminBotReviewTopup(actorId,topupId,decision) {
   }
   return {topupId:topup.id,orderCode:topup.order_code,amountKopecks:topup.amount_kopecks,balanceAfter};
 }
+async function notifyGroupAdminBotPaidTopup(topup) {
+  try {
+    const [config,admin]=await Promise.all([
+      loadGroupAdminBotConfig(),
+      pool.query("SELECT telegram_id::text FROM public.user_profiles WHERE is_admin=true AND lower(telegram_username)='merekwi' AND telegram_id IS NOT NULL LIMIT 1")
+    ]);
+    if(!config||!admin.rowCount)return false;
+    await supportBotSend(
+      config.token,
+      admin.rows[0].telegram_id,
+      "🔔 Пополнение ожидает проверки\nЗаказ: "+topup.order_code+" · #"+topup.id+"\nПользователь: "+(topup.telegram_username?"@"+topup.telegram_username:(topup.display_name||"Пользователь"))+"\nСумма: "+formatRubFromKopecks(topup.amount_kopecks)+(topup.payment_reference?"\nКомментарий: "+topup.payment_reference:""),
+      {inline_keyboard:[[{text:"Зачислить",callback_data:"ng:topup:approve:"+topup.id},{text:"Отклонить",callback_data:"ng:topup:reject:"+topup.id}],[{text:"Открыть пополнения",callback_data:"ng:topups"}]]}
+    );
+    return true;
+  } catch(error) {
+    console.warn("[group-admin-bot] top-up notification failed:",error.message);
+    return false;
+  }
+}
 async function groupAdminBotSummary() {
   const result=await pool.query(
     "SELECT "+
@@ -4527,10 +4546,16 @@ async function main(req,res,forcedPath) {
       "Проверьте поступление и подтвердите или отклоните заявку в админ-панели."
     ].filter(Boolean).join("\n");
     const adminDelivery = await Promise.all(adminUsers.rows.map(x => sendAccountTelegram(x.telegram_id, message)));
+    const groupAdminBotNotified = await notifyGroupAdminBotPaidTopup({
+      ...topup,
+      telegram_username:u.telegram_username,
+      display_name:u.display_name,
+      payment_reference:txt(d.paymentReference,300)
+    });
     if (u.telegram_id) {
       await sendAccountTelegram(u.telegram_id, "Оплата по заказу " + topup.order_code + " отправлена на проверку. Баланс изменится после подтверждения администратором.");
     }
-    return out(res, 200, { topup, adminNotificationSent: adminDelivery.some(Boolean) });
+    return out(res, 200, { topup, adminNotificationSent: adminDelivery.some(Boolean)||groupAdminBotNotified, adminBotNotified:groupAdminBotNotified });
   }
 
   if (path === "/api/admin/wallet/topup-config" && req.method === "GET") {
