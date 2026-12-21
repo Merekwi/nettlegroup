@@ -876,14 +876,14 @@ async function processNettleGroupAdminBotUpdate(update,config) {
           );
         }
       } else if(data==="ng:services") {
-        const services=await pool.query("SELECT id,title,is_active,price_label FROM public.service_catalog WHERE slug NOT IN ('prohod','nettlevpn') ORDER BY sort_order,id");
+        const services=await pool.query("SELECT id,slug,title,is_active,price_label FROM public.service_catalog WHERE slug NOT IN ('prohod','nettlevpn') ORDER BY sort_order,id");
         await supportBotRequest(config.token,"editMessageText",{
           chat_id:chatId,message_id:callback.message.message_id,
           text:services.rowCount?"🧰 Услуги Nettle Group:":"Список услуг пуст."
         });
         for(const service of services.rows) {
           await supportBotSend(config.token,chatId,
-            service.title+" · "+service.price_label+"\nСтатус: "+(service.is_active?"активна":"выключена"),
+            service.title+" · "+service.price_label+"\nSlug: "+service.slug+"\nСтатус: "+(service.is_active?"активна":"выключена"),
             {inline_keyboard:[[
               {text:service.is_active?"Выключить":"Включить",callback_data:"ng:service:set:"+service.id+":"+(service.is_active?"0":"1")}
             ]]}
@@ -989,7 +989,11 @@ async function processNettleGroupAdminBotUpdate(update,config) {
         } finally { client.release(); }
         notice=service.title+(service.is_active?" включена":" выключена");
         await supportBotRequest(config.token,"editMessageText",{
-          chat_id:chatId,message_id:callback.message.message_id,text:"Услуга «"+service.title+"»: "+(service.is_active?"активна":"выключена")
+          chat_id:chatId,message_id:callback.message.message_id,
+          text:"Услуга «"+service.title+"»: "+(service.is_active?"активна":"выключена"),
+          reply_markup:{inline_keyboard:[[
+            {text:service.is_active?"Выключить":"Включить",callback_data:"ng:service:set:"+service.id+":"+(service.is_active?"0":"1")}
+          ]]}
         });
       } else {
         notice="Неизвестная команда";
@@ -1178,7 +1182,7 @@ async function processNettleGroupAdminBotUpdate(update,config) {
       }
       if(!targetResult.rowCount)throw new Error("user_not_found");
       targetUser=targetResult.rows[0];
-      const service=await client.query("SELECT id,title FROM public.service_catalog WHERE slug=$1 AND slug NOT IN ('prohod','nettlevpn') AND is_active=true",[slug]);
+      const service=await client.query("SELECT id,title FROM public.service_catalog WHERE slug=$1 AND slug NOT IN ('prohod','nettlevpn') AND is_active=true FOR SHARE",[slug]);
       if(!service.rowCount)throw new Error("service_not_found");
       serviceTitle=service.rows[0].title;
       const active=await client.query(
