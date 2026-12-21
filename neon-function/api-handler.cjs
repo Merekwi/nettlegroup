@@ -951,7 +951,55 @@ async function processNettleGroupAdminBotUpdate(update,config) {
     [{text:"🎟 Доступы",callback_data:"ng:grants"},{text:"🧰 Услуги",callback_data:"ng:services"}]
   ]};
   if(command==="/start"||command==="/admin"||command==="/help") {
-    await supportBotSend(config.token,chatId,"🔐 Nettle Group · панель администратора\n\nУправляй пополнениями, доступами и услугами. Бот отвечает всем администраторам, которым выданы права в личном кабинете Nettle Group.\n\nКоманды:\n/summary — сводка\n/topups — пополнения на проверке\n/users @username — поиск аккаунта\n/grants — последние доступы\n/grant @username slug дни — выдать доступ\n/revoke ID — запросить отзыв доступа\n/services — управление услугами",keyboard);
+    try {
+      await supportBotRequest(config.token,"setMyCommands",{
+        commands:[
+          {command:"start",description:"Открыть админ-панель"},
+          {command:"summary",description:"Сводка Nettle Group"},
+          {command:"health",description:"Проверить БД и webhook"},
+          {command:"admins",description:"Список администраторов"},
+          {command:"topups",description:"Пополнения на проверке"},
+          {command:"users",description:"Найти пользователя"},
+          {command:"grants",description:"Действующие доступы"},
+          {command:"grant",description:"Выдать доступ по username или ID"},
+          {command:"revoke",description:"Отозвать доступ"},
+          {command:"services",description:"Управление услугами"},
+          {command:"help",description:"Список команд"}
+        ]
+      });
+    } catch(error) { console.warn("[group-admin-bot] command menu refresh failed:",error.message); }
+    await supportBotSend(config.token,chatId,"🔐 Nettle Group · панель администратора\n\nУправляй пополнениями, доступами и услугами. Бот отвечает всем администраторам с правами в личном кабинете.\n\nКоманды:\n/summary — сводка\n/health — состояние БД и webhook\n/admins — список администраторов\n/topups — пополнения на проверке\n/users @username|Telegram ID|ID аккаунта — поиск\n/grants — действующие доступы\n/grant @username|id:ID|tg:ID slug дни — выдать доступ\n/revoke ID — запросить отзыв доступа\n/services — управление услугами",keyboard);
+    return;
+  }
+  if(command==="/health") {
+    const [db,admins]=await Promise.all([
+      pool.query("SELECT now() AS database_time,current_database() AS database_name"),
+      pool.query("SELECT count(*)::int AS total,count(*) FILTER (WHERE telegram_id IS NOT NULL)::int AS telegram_linked FROM public.user_profiles WHERE is_admin=true")
+    ]);
+    let webhookText="Не удалось проверить.";
+    try {
+      const webhook=await supportBotRequest(config.token,"getWebhookInfo",{});
+      const correctUrl=webhook.url==="https://api.nettlegroup.space/api/telegram/admin/webhook";
+      webhookText=(correctUrl?"✅ URL настроен":"⚠️ URL не совпадает")+
+        "\nОчередь Telegram: "+Number(webhook.pending_update_count||0)+
+        (webhook.last_error_message?"\nПоследняя ошибка: "+String(webhook.last_error_message).slice(0,300):"\nПоследняя ошибка: нет");
+    } catch(error) { webhookText="⚠️ "+error.message; }
+    await supportBotSend(config.token,chatId,
+      "🩺 Состояние Nettle Group\n\nБаза данных: ✅ "+db.rows[0].database_name+
+      "\nВремя БД: "+new Date(db.rows[0].database_time).toLocaleString("ru-RU")+
+      "\nАдминистраторов: "+admins.rows[0].total+" · с Telegram: "+admins.rows[0].telegram_linked+
+      "\nWebhook: "+webhookText,keyboard);
+    return;
+  }
+  if(command==="/admins") {
+    const result=await pool.query("SELECT id,display_name,telegram_username,telegram_id::text AS telegram_id,email,google_sub IS NOT NULL AS google_linked FROM public.user_profiles WHERE is_admin=true ORDER BY id");
+    const adminList=result.rows.map(admin=>
+      "• "+(admin.telegram_username?"@"+admin.telegram_username:(admin.display_name||"Аккаунт"))+
+      " · профиль #"+admin.id+
+      " · "+(admin.telegram_id?"Telegram подключён":"Telegram не подключён")+
+      (admin.google_linked?" · Google подключён":"")
+    ).join("\n");
+    await supportBotSend(config.token,chatId,"👥 Администраторы Nettle Group\n\n"+(adminList||"Список пуст."),keyboard);
     return;
   }
   if(command==="/summary") {
@@ -4096,7 +4144,7 @@ async function main(req,res,forcedPath) {
     const claimed=await pool.query(
       "INSERT INTO public.nettlegroup_admin_bot_updates(update_id,status,attempts,created_at,updated_at) VALUES($1,'processing',1,now(),now()) "+
       "ON CONFLICT(update_id) DO UPDATE SET status='processing',attempts=public.nettlegroup_admin_bot_updates.attempts+1,updated_at=now() "+
-      "WHERE public.nettlegroup_admin_bot_updates.status='failed' OR (public.nettlegroup_admin_bot_updates.status='processing' AND public.nettlegroup_admin_bot_updates.updated_at<now()-interval '2 minutes') "+
+      "WHERE public.nettlegroup_admin_bot_updates.status='failed' OR (public.nettlegroup_admin_bot_updates.status='processing' AND public.nettlegroup_admin_bot_updates.updated_at<now()-interval '5 minutes') "+
       "RETURNING update_id",
       [updateId]
     );
