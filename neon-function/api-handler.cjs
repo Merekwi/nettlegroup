@@ -3626,7 +3626,9 @@ async function main(req,res,forcedPath) {
     return out(res,200,{ok:true});
   }
   if (path === "/api/services" && req.method === "GET") {
-    const r=await pool.query("SELECT id,slug,title,description,price_label,price_kopecks,duration_days FROM public.service_catalog WHERE is_active=true AND slug<>'prohod' ORDER BY sort_order,id");
+    const r=req.headers.origin===VPN_ORIGIN
+      ? await pool.query("SELECT id,slug,title,description,price_label,price_kopecks,duration_days FROM public.service_catalog WHERE is_active=true AND slug='prohod' ORDER BY sort_order,id")
+      : await pool.query("SELECT id,slug,title,description,price_label,price_kopecks,duration_days FROM public.service_catalog WHERE is_active=true AND slug<>'prohod' ORDER BY sort_order,id");
     return out(res,200,{services:r.rows});
   }
 
