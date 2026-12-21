@@ -3519,16 +3519,39 @@ async function main(req,res,forcedPath) {
     if(!/^\d{1,20}$/.test(adminId))throw new Error("INITIAL_ADMIN_TELEGRAM_ID is not configured");
     const current=await userFor(req);
     let u;
+    let adminIdentityVerified=false;
     if(current) {
-      if(ident.id===adminId&&!current.is_admin)return out(res,403,{error:"admin_identity_link_requires_admin_session"});
-      const occupied=await pool.query("SELECT id FROM public.user_profiles WHERE telegram_id=$1",[ident.id]);
-      if(occupied.rowCount&&String(occupied.rows[0].id)!==String(current.id))return out(res,409,{error:"telegram_already_linked"});
-      const linked=await pool.query(
-        "UPDATE public.user_profiles SET telegram_id=$1,telegram_username=$2,display_name=COALESCE(NULLIF($3,''),display_name),updated_at=now() WHERE id=$4 AND (telegram_id IS NULL OR telegram_id=$1) RETURNING id,telegram_id::text,telegram_username,display_name,is_admin,google_sub,email,avatar_url",
-        [ident.id,ident.username,ident.name,current.id]
-      );
-      if(!linked.rowCount)return out(res,409,{error:"telegram_already_linked"});
-      u=linked.rows[0];
+      if(String(ident.id)===adminId&&!current.is_admin) {
+        // A Google-only profile can receive the administrator role only after
+        // the owner of the configured primary Telegram account proves control
+        // through Telegram's signed Login Widget. Keep the primary Telegram ID
+        // on its original profile; do not duplicate or move the identity.
+        if(String(ident.username||"").toLowerCase()!=="merekwi")
+          return out(res,403,{error:"admin_identity_verification_failed"});
+        const elevated=await pool.query(
+          "UPDATE public.user_profiles target SET is_admin=true,updated_at=now() "+
+          "WHERE target.id=$1 AND target.google_sub IS NOT NULL AND target.telegram_id IS NULL "+
+          "AND EXISTS (SELECT 1 FROM public.user_profiles owner WHERE owner.telegram_id=$2 AND owner.is_admin=true AND lower(owner.telegram_username)='merekwi') "+
+          "RETURNING target.id,target.telegram_id::text,target.telegram_username,target.display_name,target.is_admin,target.google_sub,target.email,target.avatar_url",
+          [current.id,adminId]
+        );
+        if(!elevated.rowCount)return out(res,403,{error:"admin_identity_verification_failed"});
+        u=elevated.rows[0];
+        adminIdentityVerified=true;
+        await pool.query(
+          "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'admin_identity_verified','user_profile',$2,$3::jsonb)",
+          [u.id,String(u.id),JSON.stringify({verifiedTelegramId:adminId,method:"telegram_login_widget"})]
+        );
+      } else {
+        const occupied=await pool.query("SELECT id FROM public.user_profiles WHERE telegram_id=$1",[ident.id]);
+        if(occupied.rowCount&&String(occupied.rows[0].id)!==String(current.id))return out(res,409,{error:"telegram_already_linked"});
+        const linked=await pool.query(
+          "UPDATE public.user_profiles SET telegram_id=$1,telegram_username=$2,display_name=COALESCE(NULLIF($3,''),display_name),updated_at=now() WHERE id=$4 AND (telegram_id IS NULL OR telegram_id=$1) RETURNING id,telegram_id::text,telegram_username,display_name,is_admin,google_sub,email,avatar_url",
+          [ident.id,ident.username,ident.name,current.id]
+        );
+        if(!linked.rowCount)return out(res,409,{error:"telegram_already_linked"});
+        u=linked.rows[0];
+      }
     } else {
       const r=await pool.query(
         "INSERT INTO public.user_profiles(telegram_id,telegram_username,display_name,is_admin) VALUES($1,$2,$3,$1=$4::bigint) "+
@@ -3540,7 +3563,7 @@ async function main(req,res,forcedPath) {
     }
     const token=issue({uid:String(u.id),tg:String(u.telegram_id),exp:Math.floor(Date.now()/1000)+TTL});
     setAccountSessionCookie(res,token);
-    return out(res,200,{user:{id:u.id,telegramId:u.telegram_id,username:u.telegram_username,displayName:u.display_name,isAdmin:u.is_admin,email:u.email,avatarUrl:u.avatar_url,googleLinked:!!u.google_sub,telegramLinked:!!u.telegram_id}});
+    return out(res,200,{user:{id:u.id,telegramId:u.telegram_id,username:u.telegram_username,displayName:u.display_name,isAdmin:u.is_admin,email:u.email,avatarUrl:u.avatar_url,googleLinked:!!u.google_sub,telegramLinked:!!u.telegram_id},adminIdentityVerified});
   }
   if (path === "/api/auth/telegram-miniapp" && req.method === "POST") {
     if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
