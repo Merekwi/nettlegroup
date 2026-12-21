@@ -3629,9 +3629,142 @@ async function main(req,res,forcedPath) {
     const r=await pool.query("SELECT id,slug,title,description,price_label,duration_days FROM public.service_catalog WHERE is_active=true ORDER BY sort_order,id");
     return out(res,200,{services:r.rows});
   }
+
+  if (path === "/api/payment-methods" && req.method === "GET") {
+    if (!isNettleGroupOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const r=await pool.query(
+      "SELECT id,title,instructions,payment_details FROM public.payment_methods WHERE is_active=true ORDER BY sort_order,id"
+    );
+    return out(res,200,{paymentMethods:r.rows});
+  }
   const u=await userFor(req);
   if (!u) return out(res,401,{error:"authentication_required"});
   if (path.startsWith("/api/admin/") && !u.is_admin) return out(res,403,{error:"admin_required"});
+
+  if (path === "/api/tickets" && req.method === "GET") {
+    const r=u.is_admin
+      ? await pool.query(
+          "SELECT t.id,t.order_code,t.amount_label,t.payment_reference,t.user_comment,t.status,t.admin_comment,t.created_at,"+
+          "u.telegram_id::text,u.telegram_username,u.display_name,s.title AS service_title,p.title AS payment_method "+
+          "FROM public.payment_tickets t JOIN public.user_profiles u ON u.id=t.user_id "+
+          "LEFT JOIN public.service_catalog s ON s.id=t.service_id LEFT JOIN public.payment_methods p ON p.id=t.payment_method_id "+
+          "ORDER BY t.created_at DESC LIMIT 200"
+        )
+      : await pool.query(
+          "SELECT t.id,t.order_code,t.amount_label,t.payment_reference,t.user_comment,t.status,t.admin_comment,t.created_at,"+
+          "s.title AS service_title,p.title AS payment_method "+
+          "FROM public.payment_tickets t LEFT JOIN public.service_catalog s ON s.id=t.service_id "+
+          "LEFT JOIN public.payment_methods p ON p.id=t.payment_method_id WHERE t.user_id=$1 "+
+          "ORDER BY t.created_at DESC LIMIT 100",[u.id]
+        );
+    return out(res,200,{tickets:r.rows});
+  }
+
+  if (path === "/api/tickets" && req.method === "POST") {
+    if (!isNettleGroupOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),sid=Number(d.serviceId),mid=Number(d.paymentMethodId);
+    if (!Number.isSafeInteger(sid)||sid<1||!Number.isSafeInteger(mid)||mid<1)
+      return out(res,400,{error:"service_and_payment_method_required"});
+    const [service,method]=await Promise.all([
+      pool.query("SELECT id,price_label FROM public.service_catalog WHERE id=$1 AND is_active=true",[sid]),
+      pool.query("SELECT id FROM public.payment_methods WHERE id=$1 AND is_active=true",[mid])
+    ]);
+    if(!service.rowCount||!method.rowCount)
+      return out(res,400,{error:"service_or_payment_method_unavailable"});
+    const orderCode="NG-"+crypto.randomBytes(6).toString("hex").toUpperCase();
+    const created=await pool.query(
+      "INSERT INTO public.payment_tickets(order_code,user_id,service_id,payment_method_id,amount_label,user_comment) "+
+      "VALUES($1,$2,$3,$4,$5,$6) RETURNING id,order_code,status,amount_label,created_at",
+      [orderCode,u.id,sid,mid,service.rows[0].price_label,txt(d.comment,1000)]
+    );
+    return out(res,201,{ticket:created.rows[0]});
+  }
+
+  if (path === "/api/ticket-paid" && req.method === "POST") {
+    if (!isNettleGroupOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),ticketId=Number(d.ticketId);
+    if(!Number.isSafeInteger(ticketId)||ticketId<1)return out(res,400,{error:"ticket_id_required"});
+    const updated=await pool.query(
+      "UPDATE public.payment_tickets SET status='paid_submitted',payment_reference=$1,updated_at=now() "+
+      "WHERE id=$2 AND user_id=$3 AND status='awaiting_payment' RETURNING id,order_code,status",
+      [txt(d.paymentReference,300),ticketId,u.id]
+    );
+    if(!updated.rowCount)return out(res,409,{error:"ticket_not_found_or_not_awaiting_payment"});
+    return out(res,200,{ticket:updated.rows[0],notice:"Заявка отправлена администратору; оплата ещё не подтверждена."});
+  }
+
+  if (path === "/api/admin/ticket-decision" && req.method === "POST") {
+    if (!isNettleGroupOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),decision=d.decision,comment=txt(d.comment,1000),ticketId=Number(d.ticketId);
+    if(!Number.isSafeInteger(ticketId)||ticketId<1)return out(res,400,{error:"ticket_id_required"});
+    if(!["approved","rejected"].includes(decision))return out(res,400,{error:"invalid_decision"});
+    if(decision==="rejected"&&!comment)return out(res,400,{error:"rejection_comment_required"});
+    const client=await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const found=await client.query("SELECT * FROM public.payment_tickets WHERE id=$1 FOR UPDATE",[ticketId]);
+      if(!found.rowCount){await client.query("ROLLBACK");return out(res,404,{error:"ticket_not_found"});}
+      const ticket=found.rows[0];
+      if(ticket.status!=="paid_submitted"){await client.query("ROLLBACK");return out(res,409,{error:"ticket_not_pending_review"});}
+      const updated=await client.query(
+        "UPDATE public.payment_tickets SET status=$1,admin_comment=$2,reviewed_by=$3,reviewed_at=now(),updated_at=now() "+
+        "WHERE id=$4 RETURNING id,order_code,status,admin_comment",
+        [decision,comment,u.id,ticket.id]
+      );
+      if(decision==="approved") {
+        const service=ticket.service_id
+          ? await client.query("SELECT duration_days FROM public.service_catalog WHERE id=$1",[ticket.service_id])
+          : {rows:[]};
+        const days=service.rows.length?service.rows[0].duration_days:null;
+        await client.query(
+          "INSERT INTO public.service_grants(user_id,service_id,ticket_id,granted_by,starts_at,expires_at,status,note) "+
+          "VALUES($1,$2,$3,$4,now(),CASE WHEN $5::int IS NULL THEN NULL ELSE now()+($5::text||' days')::interval END,'active',$6)",
+          [ticket.user_id,ticket.service_id,ticket.id,u.id,days,"Одобрено по заказу "+ticket.order_code]
+        );
+      }
+      await client.query(
+        "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'payment_ticket',$3,$4::jsonb)",
+        [u.id,"ticket_"+decision,String(ticket.id),JSON.stringify({orderCode:ticket.order_code,comment})]
+      );
+      await client.query("COMMIT");
+      return out(res,200,{ticket:updated.rows[0]});
+    } catch(error) {
+      try{await client.query("ROLLBACK")}catch(_){}
+      throw error;
+    } finally {client.release();}
+  }
+
+  if (path === "/api/admin/payment-methods" && req.method === "POST") {
+    if (!isNettleGroupOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),title=txt(d.title,160);
+    if(!title)return out(res,400,{error:"title_required"});
+    const created=await pool.query(
+      "INSERT INTO public.payment_methods(title,instructions,payment_details,is_active,sort_order) "+
+      "VALUES($1,$2,$3,$4,$5) RETURNING *",
+      [title,txt(d.instructions,3000),txt(d.paymentDetails,1000),d.isActive!==false,Number.isInteger(d.sortOrder)?d.sortOrder:0]
+    );
+    await pool.query(
+      "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'payment_method_created','payment_methods',$2,$3::jsonb)",
+      [u.id,String(created.rows[0].id),JSON.stringify({title})]
+    );
+    return out(res,201,{paymentMethod:created.rows[0]});
+  }
+
+  if (path === "/api/admin/payment-method-update" && req.method === "POST") {
+    if (!isNettleGroupOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),methodId=Number(d.id);
+    if(!Number.isSafeInteger(methodId)||methodId<1)return out(res,400,{error:"payment_method_id_required"});
+    const updated=await pool.query(
+      "UPDATE public.payment_methods SET title=COALESCE($1,title),instructions=COALESCE($2,instructions),"+
+      "payment_details=COALESCE($3,payment_details),is_active=COALESCE($4,is_active),"+
+      "sort_order=COALESCE($5,sort_order),updated_at=now() WHERE id=$6 RETURNING *",
+      [d.title==null?null:txt(d.title,160),d.instructions==null?null:txt(d.instructions,3000),
+       d.paymentDetails==null?null:txt(d.paymentDetails,1000),typeof d.isActive==="boolean"?d.isActive:null,
+       Number.isInteger(d.sortOrder)?d.sortOrder:null,methodId]
+    );
+    if(!updated.rowCount)return out(res,404,{error:"payment_method_not_found"});
+    return out(res,200,{paymentMethod:updated.rows[0]});
+  }
   if(path==="/api/admin/support/ai-test"&&req.method==="POST") {
     const apiKey=process.env.OPENROUTER_API_KEY;
     if(!apiKey)return out(res,503,{ok:false,error:"openrouter_key_missing"});
@@ -3915,9 +4048,6 @@ async function main(req,res,forcedPath) {
       recipient: txt(d.recipient, 120),
       instructions: txt(d.instructions, 1000)
     };
-    if (!payment.bankName || !payment.recipient) {
-      return out(res, 400, { error: "wallet_payment_details_required" });
-    }
     await pool.query(
       "INSERT INTO public.site_settings(setting_key,setting_value,updated_by,updated_at) VALUES($1,$2::jsonb,$3,now()) ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_by=EXCLUDED.updated_by,updated_at=now()",
       [WALLET_TOPUP_SETTING_KEY, JSON.stringify(payment), u.id]
