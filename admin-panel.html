@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#081b27">
+<meta name="robots" content="noindex,nofollow">
+<title>Администрирование — Nettle Group</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="icon" type="image/webp" href="nettle-logo.webp?v=1">
+<style>
+:root{color-scheme:dark;--bg:#081b27;--panel:#102936;--panel2:#142f3c;--line:rgba(222,239,231,.12);--text:#edf5ee;--muted:#9bb0aa;--accent:#b4d48e;--accent2:#d4e6b9;--orange:#df9a6b;--red:#e58c82;--shadow:0 24px 70px rgba(0,0,0,.24)}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 82% -15%,#31584d55,transparent 35%),var(--bg);color:var(--text);font:14px/1.6 "DM Sans",sans-serif}a{color:inherit;text-decoration:none}button,input,select,textarea{font:inherit}button{cursor:pointer}button:disabled{opacity:.48;cursor:wait}.shell{max-width:1440px;margin:auto;padding:26px clamp(16px,3vw,42px) 70px}.topbar{display:flex;justify-content:space-between;align-items:center;gap:18px;padding:8px 0 25px;border-bottom:1px solid var(--line)}.brand{display:flex;align-items:center;gap:13px;font:800 13px Manrope,sans-serif;letter-spacing:.14em}.brand img{width:39px;height:39px;object-fit:contain}.brand small{display:block;color:var(--muted);font:600 9px "DM Sans";letter-spacing:.2em;margin-top:3px}.top-actions{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.button{border:1px solid var(--line);border-radius:11px;background:#1a3b46;color:var(--text);padding:10px 15px;font-weight:700;transition:.18s}.button:hover{transform:translateY(-1px);border-color:#b4d48e88}.button.primary{background:var(--accent);border-color:var(--accent);color:#14261e}.button.ghost{background:transparent}.button.danger{color:#ffd7d2;border-color:#a9524d66;background:#8b373522}.intro{padding:32px 0 24px;display:flex;justify-content:space-between;align-items:end;gap:20px}.eyebrow{font-size:10px;font-weight:800;letter-spacing:.2em;color:var(--accent)}h1,h2,h3,p{margin-top:0}h1{font:700 clamp(32px,5vw,52px)/1.08 Manrope,sans-serif;letter-spacing:-.05em;margin:10px 0}.intro p{color:var(--muted);margin:0}.admin-tag{border:1px solid #9dbd8466;background:#9dbd8414;color:var(--accent2);padding:8px 12px;border-radius:999px;font-size:12px;white-space:nowrap}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:13px;margin:6px 0 26px}.stat,.panel{background:linear-gradient(145deg,#122d39,#0d2531);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow)}.stat{padding:18px 19px}.stat span{color:var(--muted);font-size:12px}.stat strong{display:block;font:800 clamp(23px,3vw,31px)/1.2 Manrope,sans-serif;margin-top:8px;letter-spacing:-.04em}.layout{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(330px,.9fr);gap:15px;align-items:start}.stack{display:grid;gap:15px}.panel{padding:21px;min-width:0}.panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}.panel h2{font:800 17px Manrope,sans-serif;letter-spacing:-.025em;margin:0}.subtle{color:var(--muted);font-size:12px}.list{display:grid;gap:9px}.entry{display:flex;justify-content:space-between;align-items:flex-start;gap:15px;padding:13px 0;border-top:1px solid var(--line)}.entry:first-child{border-top:0;padding-top:0}.entry-main{min-width:0}.entry strong{display:block;font-weight:800;overflow-wrap:anywhere}.entry small{display:block;color:var(--muted);margin-top:4px;white-space:pre-line}.entry-actions{display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}.mini{padding:7px 10px;font-size:11px;border-radius:9px}.status{min-height:20px;color:var(--muted);font-size:12px;margin-top:10px}.status.error{color:#ffaaa1}.pill{display:inline-flex;border:1px solid var(--line);border-radius:99px;padding:3px 8px;font-size:10px;color:var(--muted);margin-top:7px}.pill.good{color:var(--accent2);border-color:#9cbe7955;background:#9cbe7910}.pill.warn{color:#ffd0a2;border-color:#df9a6b55;background:#df9a6b10}.field{display:grid;gap:6px;margin-bottom:12px}.field span{font-size:11px;color:var(--muted);font-weight:700}.field input,.field select,.field textarea,.searchbar input{width:100%;border:1px solid var(--line);border-radius:10px;background:#081f2b;color:var(--text);padding:11px 12px;outline:none}.field input:focus,.field select:focus,.field textarea:focus,.searchbar input:focus{border-color:#b4d48e99}.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.row>*{flex:1}.searchbar{display:flex;gap:8px;margin-bottom:11px}.searchbar input{min-width:0}.user-result{padding:10px 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:10px}.user-result small{display:block;color:var(--muted)}.service-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.service{border:1px solid var(--line);border-radius:12px;padding:13px;background:#0b2330;min-width:0}.service strong{display:block}.service small{color:var(--muted)}.bot-box{display:flex;justify-content:space-between;align-items:center;gap:14px}.bot-mark{width:42px;height:42px;display:grid;place-items:center;border:1px solid #9cbe7944;border-radius:13px;background:#9cbe7912;color:var(--accent);font-size:20px;flex-shrink:0}.empty{padding:18px;border:1px dashed var(--line);border-radius:12px;color:var(--muted);text-align:center;font-size:12px}.footnote{color:var(--muted);font-size:11px;margin-top:20px}.hidden{display:none!important}
+@media(max-width:980px){.layout{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:560px){.shell{padding:15px 13px 48px}.topbar{align-items:flex-start}.top-actions{justify-content:flex-end}.intro{align-items:flex-start;flex-direction:column;padding-top:24px}.stats{gap:8px}.stat{padding:13px}.panel{padding:16px}.entry{display:block}.entry-actions{justify-content:flex-start;margin-top:10px}.service-grid{grid-template-columns:1fr}.bot-box{align-items:flex-start}.button{padding:9px 11px}}
+</style>
+</head>
+<body>
+<div class="shell">
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="nettle-logo.webp?v=1" alt=""><span>NETTLE GROUP<small>CONTROL CENTER</small></span></a>
+  <div class="top-actions"><a class="button ghost" href="account.html">Личный кабинет</a><button class="button" id="refreshBtn" type="button">↻ Обновить</button></div>
+</header>
+<section class="intro">
+  <div><div class="eyebrow">PRIVATE ADMINISTRATION</div><h1>Панель управления</h1><p id="welcomeText">Проверяем права доступа…</p></div>
+  <span class="admin-tag">● ADMIN / @merekwi</span>
+</section>
+<div id="pageStatus" class="status"></div>
+<section class="stats">
+  <article class="stat"><span>Пользователи</span><strong id="statUsers">—</strong></article>
+  <article class="stat"><span>Средства на балансах</span><strong id="statWallet">—</strong></article>
+  <article class="stat"><span>Пополнения на проверке</span><strong id="statTopups">—</strong></article>
+  <article class="stat"><span>Активные доступы</span><strong id="statGrants">—</strong></article>
+</section>
+<div class="layout">
+ <div class="stack">
+  <section class="panel">
+   <div class="panel-head"><div><h2>Пополнения баланса</h2><div class="subtle">Подтверждай только реально поступившие переводы.</div></div><span class="pill warn" id="topupCounter">—</span></div>
+   <div class="list" id="topupsList"><div class="empty">Загрузка пополнений…</div></div><div class="status" id="topupsStatus"></div>
+  </section>
+  <section class="panel">
+   <div class="panel-head"><div><h2>Пользователи</h2><div class="subtle">Поиск по @username, Telegram ID или имени.</div></div></div>
+   <div class="searchbar"><input id="userSearch" placeholder="@username или Telegram ID" autocomplete="off"><button class="button mini" id="searchUserBtn" type="button">Найти</button></div>
+   <div id="usersList"><div class="empty">Введи минимум два символа.</div></div>
+  </section>
+  <section class="panel">
+   <div class="panel-head"><div><h2>Последние доступы</h2><div class="subtle">Управление выдачей и отзывом доступа.</div></div></div>
+   <div class="list" id="grantsList"><div class="empty">Загрузка доступов…</div></div>
+  </section>
+ </div>
+ <div class="stack">
+  <section class="panel">
+   <div class="panel-head"><div><h2>Выдать доступ</h2><div class="subtle">Пользователь должен хотя бы один раз войти в аккаунт.</div></div></div>
+   <form id="grantForm">
+    <label class="field"><span>Telegram ID пользователя</span><input id="grantTelegramId" inputmode="numeric" placeholder="Например, 123456789" required></label>
+    <label class="field"><span>Услуга</span><select id="grantService" required></select></label>
+    <label class="field"><span>Срок, дней</span><input id="grantDays" type="number" min="1" max="36500" value="30" required></label>
+    <label class="field"><span>Комментарий</span><input id="grantNote" maxlength="1000" placeholder="Например, компенсация"></label>
+    <button class="button primary" type="submit" style="width:100%">Выдать доступ</button>
+   </form><div class="status" id="grantStatus"></div>
+  </section>
+  <section class="panel">
+   <div class="panel-head"><div><h2>Каталог услуг</h2><div class="subtle">Включение и отключение продаж.</div></div></div>
+   <div class="service-grid" id="servicesList"><div class="empty">Загрузка каталога…</div></div><div class="status" id="servicesStatus"></div>
+  </section>
+  <section class="panel">
+   <div class="bot-box">
+    <div class="row" style="align-items:center;flex-wrap:nowrap"><div class="bot-mark">⌘</div><div><h2>Telegram-управление</h2><div class="subtle" id="botStatus">Проверяем подключение…</div></div></div>
+    <a class="button primary" href="admin-bot-setup.html">Настроить бота ↗</a>
+   </div>
+   <div class="footnote">Бот принимает команды только от подтверждённого администратора @merekwi. Токен хранится на сервере в зашифрованном виде.</div>
+  </section>
+ </div>
+</div>
+<p class="footnote">Все административные действия фиксируются в журнале аудита. Отзыв доступа сам по себе не возвращает деньги.</p>
+</div>
+<script>
+(function(){
+ const $=id=>document.getElementById(id);
+ const API="https://api.nettlegroup.space";
+ let currentUser=null,overview=null;
+ function money(v){return new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2}).format(Number(v||0)/100)+" ₽"}
+ function status(id,text,error=false){const el=$(id);if(!el)return;el.textContent=text||"";el.classList.toggle("error",!!error)}
+ async function api(path,opts={}){
+  const headers={...(opts.headers||{})};
+  if(opts.body&&!headers["Content-Type"])headers["Content-Type"]="application/json";
+  const response=await fetch(API+path,{credentials:"include",...opts,headers});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(data.error||("HTTP "+response.status));
+  return data;
+ }
+ function empty(text){const el=document.createElement("div");el.className="empty";el.textContent=text;return el}
+ function makeButton(text,action,style="button mini"){const b=document.createElement("button");b.type="button";b.className=style;b.textContent=text;b.addEventListener("click",action);return b}
+ async function reviewTopup(t,decision){
+  let comment="";
+  if(decision==="rejected"){comment=prompt("Причина отказа:","Не удалось подтвердить поступление");if(!comment||!comment.trim())return}
+  if(decision==="approved"&&!confirm("Зачислить "+money(t.amount_kopecks)+" по заказу "+t.order_code+"?"))return;
+  try{
+   await api("/api/admin/wallet/topup-decision",{method:"POST",body:JSON.stringify({topupId:Number(t.id),decision,comment})});
+   status("topupsStatus",decision==="approved"?"Пополнение зачислено.":"Пополнение отклонено.");
+   await loadOverview();
+  }catch(e){status("topupsStatus","Ошибка: "+e.message,true)}
+ }
+ function renderTopups(items){
+  const wrap=$("topupsList");wrap.replaceChildren();
+  $("topupCounter").textContent=items.filter(t=>t.status==="paid_submitted").length+" на проверке";
+  if(!items.length){wrap.appendChild(empty("Новых заявок на пополнение нет."));return}
+  for(const t of items){
+   const el=document.createElement("div");el.className="entry";
+   const main=document.createElement("div");main.className="entry-main";
+   const title=document.createElement("strong");title.textContent=t.order_code+" · "+money(t.amount_kopecks);main.appendChild(title);
+   const detail=document.createElement("small");detail.textContent=(t.telegram_username?"@"+t.telegram_username:(t.display_name||"Без имени"))+"\n"+(t.status==="paid_submitted"?"Пользователь отметил перевод как оплаченный":"Ожидает перевода")+(t.payment_reference?"\nКомментарий: "+t.payment_reference:"")+(t.user_comment?"\nПримечание: "+t.user_comment:"");main.appendChild(detail);
+   const actions=document.createElement("div");actions.className="entry-actions";
+   if(t.status==="paid_submitted"){actions.append(makeButton("Зачислить",()=>reviewTopup(t,"approved"),"button mini primary"),makeButton("Отклонить",()=>reviewTopup(t,"rejected"),"button mini danger"))}
+   else actions.appendChild(document.createTextNode("Ожидание"));
+   el.append(main,actions);wrap.appendChild(el);
+  }
+ }
+ function renderGrants(items){
+  const wrap=$("grantsList");wrap.replaceChildren();
+  if(!items.length){wrap.appendChild(empty("Активных доступов пока нет."));return}
+  for(const g of items){
+   const el=document.createElement("div");el.className="entry";
+   const main=document.createElement("div");main.className="entry-main";
+   const title=document.createElement("strong");title.textContent="#"+g.id+" · "+(g.service_title||"Услуга");main.appendChild(title);
+   const detail=document.createElement("small");detail.textContent=(g.telegram_username?"@"+g.telegram_username:(g.display_name||"Пользователь"))+"\n"+(g.expires_at?"До "+new Date(g.expires_at).toLocaleString("ru-RU"):"Без срока");main.appendChild(detail);
+   const action=makeButton("Отозвать",async()=>{
+    if(!confirm("Отозвать доступ #"+g.id+"? Автоматический возврат денег не выполняется."))return;
+    try{await api("/api/admin/grants/revoke",{method:"POST",body:JSON.stringify({grantId:Number(g.id)})});await loadOverview()}
+    catch(e){alert("Не удалось отозвать доступ: "+e.message)}
+   },"button mini danger");
+   el.append(main,action);wrap.appendChild(el);
+  }
+ }
+ function renderServices(items){
+  const wrap=$("servicesList");wrap.replaceChildren();
+  if(!items.length){wrap.appendChild(empty("Услуг пока нет."));return}
+  for(const s of items){
+   const card=document.createElement("div");card.className="service";
+   const title=document.createElement("strong");title.textContent=s.title;card.appendChild(title);
+   const price=document.createElement("small");price.textContent=(s.price_label||"Цена не задана")+" · "+(s.is_active?"активна":"выключена");card.appendChild(price);
+   card.appendChild(makeButton(s.is_active?"Отключить продажи":"Включить продажи",async()=>{
+    if(!confirm((s.is_active?"Отключить":"Включить")+" услугу «"+s.title+"»?"))return;
+    try{await api("/api/admin/service-update",{method:"POST",body:JSON.stringify({id:Number(s.id),isActive:!s.is_active})});await loadOverview();status("servicesStatus","Состояние каталога обновлено.")}
+    catch(e){status("servicesStatus","Ошибка: "+e.message,true)}
+   },"button mini "+(s.is_active?"danger":"primary")));
+   wrap.appendChild(card);
+  }
+ }
+ async function loadBotStatus(){
+  try{const b=await api("/api/admin/group-bot/status");$("botStatus").textContent=b.configured?"Подключён · @"+b.username:"Пока не настроен. Открой страницу подключения."}
+  catch(e){$("botStatus").textContent="Не удалось проверить бота: "+e.message}
+ }
+ async function loadOverview(){
+  const data=await api("/api/admin/overview");overview=data;
+  const s=data.summary;
+  $("statUsers").textContent=Number(s.users||0).toLocaleString("ru-RU");
+  $("statWallet").textContent=money(s.wallet_kopecks);
+  $("statTopups").textContent=Number(s.topups_to_review||0).toLocaleString("ru-RU");
+  $("statGrants").textContent=Number(s.active_grants||0).toLocaleString("ru-RU");
+  renderTopups(data.topups||[]);renderGrants(data.grants||[]);renderServices(data.services||[]);
+  const select=$("grantService"),old=select.value;select.replaceChildren();
+  for(const service of data.services||[]){const o=document.createElement("option");o.value=service.id;o.textContent=service.title+" · "+(service.price_label||"без цены");select.appendChild(o)}
+  if([...select.options].some(o=>o.value===old))select.value=old;
+ }
+ async function searchUsers(){
+  const q=$("userSearch").value.trim();
+  if(q.length<2){$("usersList").replaceChildren(empty("Введи минимум два символа."));return}
+  status("pageStatus","Ищем пользователя…");
+  try{
+   const data=await api("/api/admin/users?q="+encodeURIComponent(q));
+   const wrap=$("usersList");wrap.replaceChildren();
+   if(!data.users.length){wrap.appendChild(empty("Ничего не найдено."));status("pageStatus","");return}
+   for(const u of data.users){
+    const row=document.createElement("div");row.className="user-result";
+    const left=document.createElement("div");
+    const strong=document.createElement("strong");strong.textContent=(u.display_name||"Аккаунт")+" · "+(u.telegram_username?"@"+u.telegram_username:"нет username");left.appendChild(strong);
+    const small=document.createElement("small");small.textContent="TG ID: "+(u.telegram_id||"не привязан")+" · Баланс: "+money(u.balance_kopecks)+" · Доступов: "+u.active_grants;left.appendChild(small);
+    const btn=makeButton("Выбрать",()=>{if(!u.telegram_id){alert("У пользователя не привязан Telegram ID.");return}$("grantTelegramId").value=u.telegram_id;status("grantStatus","Выбран аккаунт "+(u.telegram_username?"@"+u.telegram_username:u.telegram_id));$("grantForm").scrollIntoView({behavior:"smooth",block:"center"})});
+    row.append(left,btn);wrap.appendChild(row);
+   }
+   status("pageStatus","Найдено: "+data.users.length);
+  }catch(e){status("pageStatus","Ошибка поиска: "+e.message,true)}
+ }
+ $("grantForm").addEventListener("submit",async e=>{
+  e.preventDefault();
+  const telegramId=$("grantTelegramId").value.trim(),serviceId=Number($("grantService").value),durationDays=Number($("grantDays").value);
+  if(!/^\d{1,20}$/.test(telegramId)||!Number.isSafeInteger(serviceId)||!Number.isInteger(durationDays)||durationDays<1||durationDays>36500){status("grantStatus","Проверь Telegram ID, услугу и срок.",true);return}
+  const btn=e.currentTarget.querySelector('button[type="submit"]');btn.disabled=true;status("grantStatus","Выдаём доступ…");
+  try{const r=await api("/api/admin/grants",{method:"POST",body:JSON.stringify({telegramId,serviceId,durationDays,note:$("grantNote").value})});status("grantStatus","Доступ #"+r.grant.id+" выдан на "+durationDays+" дней.");await loadOverview()}
+  catch(err){status("grantStatus",err.message==="user_must_sign_in_first"?"Пользователь должен сначала войти в личный кабинет.":"Ошибка: "+err.message,true)}
+  finally{btn.disabled=false}
+ });
+ $("searchUserBtn").addEventListener("click",searchUsers);
+ $("userSearch").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();searchUsers()}});
+ $("refreshBtn").addEventListener("click",async()=>{try{await loadOverview();await loadBotStatus();status("pageStatus","Данные обновлены.")}catch(e){status("pageStatus","Ошибка обновления: "+e.message,true)}});
+ (async()=>{
+  try{
+   const session=await api("/api/session");
+   if(!session.authenticated){location.href="account.html?next=admin-panel.html";return}
+   if(!session.user?.isAdmin){document.body.innerHTML='<main style="padding:40px;color:#fff;font:16px sans-serif">Доступ запрещён. Эта страница доступна только администраторам.</main>';return}
+   currentUser=session.user;$("welcomeText").textContent="Вы вошли как "+(currentUser.username?"@"+currentUser.username:(currentUser.displayName||"администратор"))+".";
+   await Promise.all([loadOverview(),loadBotStatus()]);status("pageStatus","");
+  }catch(e){status("pageStatus","Не удалось загрузить панель: "+e.message,true)}
+ })();
+})();
+</script>
+</body></html>
