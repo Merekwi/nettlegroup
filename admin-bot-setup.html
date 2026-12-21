@@ -79,7 +79,7 @@
   try{
    const session=await api("/api/session");
    if(!session.authenticated){location.href="account.html?next=admin-bot-setup.html";return}
-   if(!session.user?.isAdmin){document.querySelector(".setup").innerHTML="<h1>Доступ запрещён</h1><p>Настройка бота доступна только администратору.</p>";return}
+   if(!session.user?.isAdmin){document.querySelector(".setup").innerHTML="<h1>Подтвердите права администратора</h1><p>Сейчас открыт обычный Google-профиль. В личном кабинете нажмите «Привязать Telegram» и подтвердите вход через <b>@merekwi</b>. После проверки вернитесь сюда: админский доступ будет включён для этого Google-профиля.</p><p><a class='button primary' href='account.html'>Открыть личный кабинет</a></p>";return}
    await loadState();
   }catch(e){$("botState").textContent="Нужен вход в аккаунт администратора: "+e.message}
  })();
