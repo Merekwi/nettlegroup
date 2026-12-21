@@ -746,6 +746,13 @@ async function processNettleGroupAdminBotUpdate(update,config) {
     return;
   }
   const chatId=String(callback?.message?.chat?.id||message?.chat?.id||"");
+  if(callback && (!callback.message?.chat || callback.message.chat.type!=="private" ||
+      String(callback.message.chat.id)!==String(from?.id))) {
+    if(callback.id&&!String(callback.id).startsWith("cmd_")) {
+      try{await supportBotRequest(config.token,"answerCallbackQuery",{callback_query_id:callback.id,text:"Админ-бот работает только в личном чате",show_alert:true})}catch(_){}
+    }
+    return;
+  }
   if(callback) {
     const data=String(callback.data||"");
     try {
@@ -827,7 +834,7 @@ async function processNettleGroupAdminBotUpdate(update,config) {
     }
     return;
   }
-  if(!message||!message.chat||message.chat.type!=="private"||!message.text)return;
+  if(!message||!message.chat||message.chat.type!=="private"||String(message.chat.id)!==String(message.from?.id)||!message.text)return;
   const text=String(message.text).trim().slice(0,1000);
   const command=text.split(/\s+/)[0].split("@")[0].toLowerCase();
   const keyboard={inline_keyboard:[
