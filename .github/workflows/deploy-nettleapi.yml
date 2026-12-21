@@ -171,21 +171,36 @@ jobs:
           const catalogData = await catalogResponse.json();
           const palitraPass = (catalogData.services || []).find(service => service.slug === "palitra-pass");
           if (catalogResponse.status !== 200 || !palitraPass ||
-              palitraPass.price_label !== "149 ₽ / 30 дней" || Number(palitraPass.duration_days) !== 30) {
-            throw new Error("Palitra pass is missing or has an incorrect price/duration in the service catalog");
+              palitraPass.price_label !== "149 ₽ / 30 дней" ||
+              Number(palitraPass.price_kopecks) !== 14900 ||
+              Number(palitraPass.duration_days) !== 30) {
+            throw new Error("Palitra balance-purchase product is missing or has an incorrect price/duration");
           }
 
           const methodsResponse = await fetch("https://api.nettlegroup.space/api/payment-methods", {
             headers: { Origin: origin, Accept: "application/json" },
           });
           const methodsData = await methodsResponse.json();
-          const palitraPayment = (methodsData.paymentMethods || []).find(method =>
-            method.title === "Перевод по карте Palitra");
-          if (methodsResponse.status !== 200 || !palitraPayment ||
-              String(palitraPayment.payment_details || "").split(" ").join("") !== "2200702132482592") {
-            throw new Error("Palitra bank card payment method is not available through the account API");
+          const legacyPalitraPayment = (methodsData.paymentMethods || []).find(method =>
+            /palitra/i.test(method.title));
+          if (methodsResponse.status !== 200 || legacyPalitraPayment) {
+            throw new Error("Legacy Palitra card payment must be disabled after wallet checkout migration");
           }
-          console.log("Palitra service catalog and card payment method smoke test passed.");
+
+          const guestPurchase = await fetch(base + "/api/services/purchase", {
+            method: "POST",
+            headers: { Origin: origin, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              serviceId: palitraPass.id,
+              requestKey: "00000000-0000-4000-8000-000000000001"
+            }),
+          });
+          const guestPurchaseData = await guestPurchase.json();
+          if (guestPurchase.status !== 401 ||
+              guestPurchaseData.error !== "authentication_required") {
+            throw new Error("Wallet service purchase must require an authenticated account");
+          }
+          console.log("Palitra balance-purchase catalog and authentication smoke test passed.");
 
           let lastError;
           for (let attempt = 1; attempt <= 10; attempt++) {
