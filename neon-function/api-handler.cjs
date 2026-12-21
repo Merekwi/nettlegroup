@@ -3898,6 +3898,15 @@ async function main(req,res,forcedPath) {
     await processSupportTelegramUpdate(await readBody(req),config);
     return out(res,200,{ok:true});
   }
+  if (path === "/api/telegram/admin/webhook" && req.method === "POST") {
+    const config=await loadGroupAdminBotConfig();
+    const supplied=String(req.headers["x-telegram-bot-api-secret-token"]||"");
+    const suppliedHash=crypto.createHash("sha256").update(supplied).digest("hex");
+    if(!config||!supplied||!validHex(suppliedHash,config.webhookSecretHash))
+      return out(res,403,{error:"telegram_admin_webhook_forbidden"});
+    await processNettleGroupAdminBotUpdate(await readBody(req),config);
+    return out(res,200,{ok:true});
+  }
   if (path === "/api/services" && req.method === "GET") {
     const r=req.headers.origin===VPN_ORIGIN
       ? await pool.query("SELECT id,slug,title,description,price_label,price_kopecks,duration_days FROM public.service_catalog WHERE is_active=true AND slug='prohod' ORDER BY sort_order,id")
@@ -3915,6 +3924,90 @@ async function main(req,res,forcedPath) {
   const u=await userFor(req);
   if (!u) return out(res,401,{error:"authentication_required"});
   if (path.startsWith("/api/admin/") && !u.is_admin) return out(res,403,{error:"admin_required"});
+  if(path==="/api/admin/group-bot/status"&&req.method==="GET") {
+    if(!isNettleGroupOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const result=await pool.query("SELECT bot_username,webhook_registered_at,updated_at FROM public.nettlegroup_admin_bot_config WHERE id=1");
+    return out(res,200,{configured:!!result.rowCount,username:result.rows[0]?.bot_username||null,webhookRegisteredAt:result.rows[0]?.webhook_registered_at||null,updatedAt:result.rows[0]?.updated_at||null});
+  }
+  if(path==="/api/admin/group-bot/setup"&&req.method==="POST") {
+    if(!isNettleGroupOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const d=await readBody(req),botToken=txt(d.botToken,200);
+    if(!/^[0-9]{5,20}:[A-Za-z0-9_-]{20,}$/.test(botToken))
+      return out(res,400,{error:"telegram_bot_token_invalid"});
+    let bot;
+    try {
+      bot=await supportBotRequest(botToken,"getMe",{});
+      if(!bot||!bot.id||!bot.username)throw new Error("telegram_bot_identity_invalid");
+      await supportBotRequest(botToken,"setMyCommands",{
+        commands:[
+          {command:"start",description:"Открыть админ-панель"},
+          {command:"summary",description:"Сводка Nettle Group"},
+          {command:"topups",description:"Пополнения на проверке"},
+          {command:"users",description:"Найти пользователя"},
+          {command:"grants",description:"Активные доступы"},
+          {command:"grant",description:"Выдать доступ"},
+          {command:"revoke",description:"Отозвать доступ"},
+          {command:"services",description:"Управление услугами"},
+          {command:"help",description:"Список команд"}
+        ]
+      });
+    } catch(error) {
+      return out(res,400,{error:error.message==="telegram_bot_identity_invalid"?"telegram_bot_identity_invalid":"telegram_bot_token_rejected"});
+    }
+    const webhookSecret=crypto.randomBytes(32).toString("base64url");
+    const encrypted=encryptGroupAdminBotToken(botToken);
+    const secretHash=crypto.createHash("sha256").update(webhookSecret).digest("hex");
+    await pool.query(
+      "INSERT INTO public.nettlegroup_admin_bot_config(id,bot_username,token_ciphertext,token_iv,token_tag,webhook_secret_hash,webhook_registered_at,updated_by,updated_at) "+
+      "VALUES(1,$1,$2,$3,$4,$5,NULL,$6,now()) "+
+      "ON CONFLICT(id) DO UPDATE SET bot_username=EXCLUDED.bot_username,token_ciphertext=EXCLUDED.token_ciphertext,token_iv=EXCLUDED.token_iv,token_tag=EXCLUDED.token_tag,webhook_secret_hash=EXCLUDED.webhook_secret_hash,webhook_registered_at=NULL,updated_by=EXCLUDED.updated_by,updated_at=now()",
+      [bot.username,encrypted.ciphertext,encrypted.iv,encrypted.tag,secretHash,u.id]
+    );
+    try {
+      await supportBotRequest(botToken,"setWebhook",{
+        url:"https://api.nettlegroup.space/api/telegram/admin/webhook",
+        secret_token:webhookSecret,
+        allowed_updates:["message","callback_query"],
+        drop_pending_updates:false
+      });
+    } catch(error) {
+      return out(res,502,{error:"telegram_webhook_registration_failed",botUsername:bot.username,stored:true});
+    }
+    await pool.query("UPDATE public.nettlegroup_admin_bot_config SET webhook_registered_at=now(),updated_at=now() WHERE id=1");
+    await pool.query(
+      "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'admin_telegram_bot_configured','telegram_bot','nettlegroup_admin',$2::jsonb)",
+      [u.id,JSON.stringify({botUsername:bot.username,source:"web_setup"})]
+    );
+    return out(res,200,{ok:true,configured:true,username:bot.username,webhookRegistered:true});
+  }
+  if(path==="/api/admin/overview"&&req.method==="GET") {
+    if(!isNettleGroupOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const summary=await groupAdminBotSummary();
+    const [topups,grants,services]=await Promise.all([
+      pool.query("SELECT t.id,t.order_code,t.amount_kopecks,t.status,t.payment_reference,t.user_comment,t.created_at,u.telegram_username,u.display_name FROM public.wallet_topups t JOIN public.user_profiles u ON u.id=t.user_id WHERE t.status IN ('pending','paid_submitted') ORDER BY t.created_at ASC LIMIT 10"),
+      pool.query("SELECT g.id,g.expires_at,g.status,g.created_at,u.telegram_username,u.display_name,s.title AS service_title,s.slug FROM public.service_grants g JOIN public.user_profiles u ON u.id=g.user_id LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE g.status='active' AND (s.slug IS NULL OR s.slug<>'prohod') ORDER BY g.created_at DESC LIMIT 10"),
+      pool.query("SELECT id,slug,title,price_label,price_kopecks,duration_days,is_active FROM public.service_catalog WHERE slug<>'prohod' ORDER BY sort_order,id")
+    ]);
+    return out(res,200,{summary,topups:topups.rows,grants:grants.rows,services:services.rows});
+  }
+  if(path==="/api/admin/users"&&req.method==="GET") {
+    if(!isNettleGroupOrigin(req))return out(res,403,{error:"origin_check_failed"});
+    const url=new URL(req.url,"https://api.nettlegroup.space");
+    const q=txt(url.searchParams.get("q"),100).replace(/^@/,"");
+    if(q.length<2)return out(res,200,{users:[]});
+    const pattern="%"+q.replace(/[\\%_]/g,"\\\\  if (!u) return out(res,401,{error:"authentication_required"});
+  if (path.startsWith("/api/admin/") && !u.is_admin) return out(res,403,{error:"admin_required"});")+"%";
+    const users=await pool.query(
+      "SELECT u.id,u.telegram_id::text,u.telegram_username,u.display_name,u.email,u.is_admin,u.created_at,COALESCE(w.balance_kopecks,0) AS balance_kopecks, "+
+      "(SELECT count(*)::int FROM public.service_grants g WHERE g.user_id=u.id AND g.status='active' AND (g.expires_at IS NULL OR g.expires_at>now())) AS active_grants "+
+      "FROM public.user_profiles u LEFT JOIN public.wallet_accounts w ON w.user_id=u.id "+
+      "WHERE lower(COALESCE(u.telegram_username,'')) LIKE lower($1) OR u.telegram_id::text=$2 OR COALESCE(u.display_name,'') ILIKE $1 OR COALESCE(u.email,'') ILIKE $1 "+
+      "ORDER BY u.id DESC LIMIT 20",
+      [pattern,q]
+    );
+    return out(res,200,{users:users.rows});
+  }
+
 
 
   if (path === "/api/services/purchase" && req.method === "POST") {
