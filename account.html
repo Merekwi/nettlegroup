@@ -38,9 +38,9 @@
   </form>
   <div id="walletTopupInstructions" class="wallet-instructions account-hidden">
     <div class="wallet-instruction-heading">Перевод по реквизитам</div>
-    <div class="wallet-payment-line"><span>Банк</span><strong id="walletBankName">—</strong></div>
-    <div class="wallet-payment-line"><span>Получатель</span><strong id="walletRecipient">—</strong></div>
-    <div class="wallet-payment-line"><span>Номер карты</span><strong class="wallet-card-number" id="walletCardNumber">—</strong></div>
+    <div class="wallet-payment-line" id="walletBankLine"><span>Банк</span><strong id="walletBankName">—</strong></div>
+    <div class="wallet-payment-line" id="walletRecipientLine"><span>Получатель</span><strong id="walletRecipient">—</strong></div>
+    <div class="wallet-payment-line"><span>Номер карты</span><strong class="wallet-card-number" id="walletCardNumber">—</strong><button id="walletCopyCardBtn" class="account-button secondary" type="button">Скопировать</button></div>
     <div class="wallet-order-highlight">
       <span>Номер заказа</span>
       <strong id="walletOrderCode">—</strong>
@@ -71,9 +71,9 @@
   <h3>Реквизиты для пополнения баланса</h3>
   <p class="account-muted">Эти данные увидят пользователи после создания заявки. Номер карты хранится в базе и не размещается в коде сайта.</p>
   <form id="walletTopupConfigForm" class="account-grid">
-    <label class="account-field">Банк<input name="bankName" id="walletConfigBank" maxlength="80" required placeholder="Название банка"></label>
+    <label class="account-field">Банк (необязательно)<input name="bankName" id="walletConfigBank" maxlength="80" placeholder="Название банка"></label>
     <label class="account-field">Номер карты<input name="cardNumber" id="walletConfigCard" inputmode="numeric" maxlength="40" required placeholder="Номер карты для переводов"></label>
-    <label class="account-field">Получатель<input name="recipient" id="walletConfigRecipient" maxlength="120" required placeholder="Имя получателя"></label>
+    <label class="account-field">Получатель (необязательно)<input name="recipient" id="walletConfigRecipient" maxlength="120" placeholder="Имя получателя"></label>
     <label class="account-field">Дополнительная инструкция<textarea name="instructions" id="walletConfigInstructions" maxlength="1000" placeholder="Например, переводите точную сумму без округления"></textarea></label>
     <div><button class="account-button" type="submit">Сохранить реквизиты</button><div id="walletConfigStatus" class="account-status">Загружаем настройки…</div></div>
   </form>
@@ -132,6 +132,17 @@
    $("serviceSelect").replaceChildren();$("paymentSelect").replaceChildren();
    services.forEach(x=>$("serviceSelect").appendChild(option(x.id,x.title+" — "+(x.price_label||"цена уточняется"))));
    paymentMethods.forEach(x=>$("paymentSelect").appendChild(option(x.id,x.title)));
+   const params=new URLSearchParams(location.search);
+   const requestedSlug=params.get("service");
+   if(requestedSlug){
+     const requestedService=services.find(x=>x.slug===requestedSlug);
+     if(requestedService){
+       $("serviceSelect").value=String(requestedService.id);
+       const palitraPayment=paymentMethods.find(x=>/palitra/i.test(x.title));
+       if(requestedSlug==="palitra-pass"&&palitraPayment)$("paymentSelect").value=String(palitraPayment.id);
+       if(params.get("buy")==="1")setTimeout(()=>$("orderForm").scrollIntoView({behavior:"smooth",block:"center"}),180);
+     }
+   }
    $("paymentInfo").replaceChildren();
    if(!paymentMethods.length){$("paymentInfo").textContent="Способы оплаты пока не настроены."}
    paymentMethods.forEach(x=>{const el=item(x.title,x.instructions+(x.payment_details?"\nРеквизиты: "+x.payment_details:""));$("paymentInfo").appendChild(el)});
@@ -279,15 +290,17 @@
      $("walletConfigCard").value=p.cardNumber||"";
      $("walletConfigRecipient").value=p.recipient||"";
      $("walletConfigInstructions").value=p.instructions||"";
-     status("walletConfigStatus",p.cardNumber?"Реквизиты сохранены.":"Укажите карту и получателя, чтобы включить пополнение.");
+     status("walletConfigStatus",p.cardNumber?"Реквизиты сохранены.":"Укажите номер карты, чтобы включить пополнение.");
    }catch(e){status("walletConfigStatus","Не удалось загрузить реквизиты: "+e.message,true)}
  }
  function showWalletTopupInstructions(data){
    const t=data.topup,p=data.payment||{};
    $("walletTopupForm").classList.add("account-hidden");
    $("walletTopupInstructions").classList.remove("account-hidden");
-   $("walletBankName").textContent=p.bankName||"—";
-   $("walletRecipient").textContent=p.recipient||"—";
+   $("walletBankName").textContent=p.bankName||"";
+   $("walletRecipient").textContent=p.recipient||"";
+   $("walletBankLine").classList.toggle("account-hidden",!p.bankName);
+   $("walletRecipientLine").classList.toggle("account-hidden",!p.recipient);
    $("walletCardNumber").textContent=p.cardNumber||"—";
    $("walletOrderCode").textContent=t.order_code||"—";
    $("walletExtraInstructions").textContent=p.instructions||"Переведите точную сумму и обязательно укажите номер заказа в комментарии.";
@@ -374,6 +387,11 @@
    const code=$("walletOrderCode").textContent;
    try{await navigator.clipboard.writeText(code);status("walletTopupStatus","Номер заказа скопирован. Вставьте его в комментарий к переводу.");}
    catch(_){window.prompt("Скопируйте номер заказа:",code)}
+ });
+ $("walletCopyCardBtn").addEventListener("click",async()=>{
+   const card=$("walletCardNumber").textContent;
+   try{await navigator.clipboard.writeText(card);status("walletTopupStatus","Номер карты скопирован.");}
+   catch(_){window.prompt("Скопируйте номер карты:",card)}
  });
  $("walletMarkPaidBtn").addEventListener("click",async()=>{
    const button=$("walletMarkPaidBtn"),topupId=Number(button.dataset.topupId);
