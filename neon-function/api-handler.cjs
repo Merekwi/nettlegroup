@@ -3995,8 +3995,7 @@ async function main(req,res,forcedPath) {
     const url=new URL(req.url,"https://api.nettlegroup.space");
     const q=txt(url.searchParams.get("q"),100).replace(/^@/,"");
     if(q.length<2)return out(res,200,{users:[]});
-    const pattern="%"+q.replace(/[\\%_]/g,"\\\\  if (!u) return out(res,401,{error:"authentication_required"});
-  if (path.startsWith("/api/admin/") && !u.is_admin) return out(res,403,{error:"admin_required"});")+"%";
+    const pattern="%" + q.replace(/[%_]/g,ch => "\\" + ch) + "%";
     const users=await pool.query(
       "SELECT u.id,u.telegram_id::text,u.telegram_username,u.display_name,u.email,u.is_admin,u.created_at,COALESCE(w.balance_kopecks,0) AS balance_kopecks, "+
       "(SELECT count(*)::int FROM public.service_grants g WHERE g.user_id=u.id AND g.status='active' AND (g.expires_at IS NULL OR g.expires_at>now())) AS active_grants "+
