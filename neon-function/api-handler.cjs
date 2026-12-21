@@ -795,27 +795,53 @@ async function processNettleGroupAdminBotUpdate(update,config) {
         const s=await groupAdminBotSummary();
         const body=formatGroupAdminBotSummary(s);
         await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:body,reply_markup:{inline_keyboard:[[{text:"↻ Обновить",callback_data:"ng:summary"},{text:"Пополнения",callback_data:"ng:topups"}],[{text:"Доступы",callback_data:"ng:grants"},{text:"Услуги",callback_data:"ng:services"}]]}});
-      } else if(data==="ng:topups") {
+      } else if(data==="ng:topups" || data.startsWith("ng:topups:")) {
+        const match=data.match(/^ng:topups(?::(\d+))?$/);
+        if(!match)throw new Error("invalid_topup_page");
+        const offset=Number(match[1]||0);
+        if(!Number.isSafeInteger(offset)||offset<0||offset>100000)throw new Error("invalid_topup_page");
         const [totals,items]=await Promise.all([
           pool.query("SELECT count(*)::int AS count,COALESCE(sum(amount_kopecks),0)::bigint AS amount_kopecks FROM public.wallet_topups WHERE status='paid_submitted'"),
-          pool.query("SELECT t.id,t.order_code,t.amount_kopecks,t.created_at,u.id AS user_id,u.telegram_username,u.display_name FROM public.wallet_topups t JOIN public.user_profiles u ON u.id=t.user_id WHERE t.status='paid_submitted' ORDER BY t.created_at ASC LIMIT 10")
+          pool.query("SELECT t.id,t.order_code,t.amount_kopecks,t.created_at,u.id AS user_id,u.telegram_username,u.display_name FROM public.wallet_topups t JOIN public.user_profiles u ON u.id=t.user_id WHERE t.status='paid_submitted' ORDER BY t.created_at ASC LIMIT 10 OFFSET $1",[offset])
         ]);
         const count=totals.rows[0].count;
+        const end=Math.min(offset+items.rowCount,count);
         const heading=count
-          ?"💳 Пополнения на проверке: "+count+"\nНа сумму: "+formatRubFromKopecks(totals.rows[0].amount_kopecks)+"\nПоказаны первые "+items.rowCount+" заявок."
+          ?"💳 Пополнения на проверке: "+count+"\nНа сумму: "+formatRubFromKopecks(totals.rows[0].amount_kopecks)+"\nПоказаны "+(offset+1)+"–"+end+"."
           :"✅ Нет пополнений, ожидающих проверки.";
-        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:heading});
+        const nav=[];
+        if(offset>0)nav.push({text:"← Новее",callback_data:"ng:topups:"+Math.max(0,offset-10)});
+        if(offset+10<count)nav.push({text:"Старее →",callback_data:"ng:topups:"+(offset+10)});
+        await supportBotRequest(config.token,"editMessageText",{
+          chat_id:chatId,message_id:callback.message.message_id,text:heading,
+          reply_markup:{inline_keyboard:nav.length?[nav]:[[{text:"↻ Обновить",callback_data:"ng:topups"}]]}
+        });
         for(const t of items.rows) {
           await supportBotSend(config.token,chatId,
             "Заказ "+t.order_code+" · #"+t.id+"\nПользователь: "+(t.telegram_username?"@"+t.telegram_username:(t.display_name||"без имени"))+"\nID аккаунта: "+t.user_id+"\nСумма: "+formatRubFromKopecks(t.amount_kopecks)+"\nСоздан: "+new Date(t.created_at).toLocaleString("ru-RU"),
             {inline_keyboard:[[{text:"Зачислить",callback_data:"ng:topup:approve:"+t.id},{text:"Отклонить",callback_data:"ng:topup:reject:"+t.id}]]}
           );
         }
-      } else if(data==="ng:grants") {
-        const items=await pool.query(
-          "SELECT g.id,g.starts_at,g.expires_at,u.id AS user_id,u.telegram_username,u.display_name,s.title FROM public.service_grants g JOIN public.user_profiles u ON u.id=g.user_id LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) AND (s.slug IS NULL OR s.slug NOT IN ('prohod','nettlevpn')) ORDER BY g.expires_at NULLS LAST,g.created_at DESC LIMIT 10"
-        );
-        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:items.rowCount?"🎟 Действующие доступы: "+items.rowCount+"\nПоказаны последние 10.":"✅ Действующих доступов сейчас нет."});
+      } else if(data==="ng:grants" || data.startsWith("ng:grants:")) {
+        const match=data.match(/^ng:grants(?::(\d+))?$/);
+        if(!match)throw new Error("invalid_grant_page");
+        const offset=Number(match[1]||0);
+        if(!Number.isSafeInteger(offset)||offset<0||offset>100000)throw new Error("invalid_grant_page");
+        const where="g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) AND (s.slug IS NULL OR s.slug NOT IN ('prohod','nettlevpn'))";
+        const [totals,items]=await Promise.all([
+          pool.query("SELECT count(*)::int AS count FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE "+where),
+          pool.query("SELECT g.id,g.starts_at,g.expires_at,u.id AS user_id,u.telegram_username,u.display_name,s.title FROM public.service_grants g JOIN public.user_profiles u ON u.id=g.user_id LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE "+where+" ORDER BY g.expires_at NULLS LAST,g.created_at DESC LIMIT 10 OFFSET $1",[offset])
+        ]);
+        const count=totals.rows[0].count;
+        const end=Math.min(offset+items.rowCount,count);
+        const nav=[];
+        if(offset>0)nav.push({text:"← Новее",callback_data:"ng:grants:"+Math.max(0,offset-10)});
+        if(offset+10<count)nav.push({text:"Старее →",callback_data:"ng:grants:"+(offset+10)});
+        await supportBotRequest(config.token,"editMessageText",{
+          chat_id:chatId,message_id:callback.message.message_id,
+          text:count?"🎟 Действующие доступы: "+count+"\nПоказаны "+(offset+1)+"–"+end+".":"✅ Действующих доступов сейчас нет.",
+          reply_markup:{inline_keyboard:nav.length?[nav]:[[{text:"↻ Обновить",callback_data:"ng:grants"}]]}
+        });
         for(const g of items.rows) {
           await supportBotSend(config.token,chatId,
             "Доступ #"+g.id+" · "+(g.title||"Услуга")+"\nПользователь: "+(g.telegram_username?"@"+g.telegram_username:(g.display_name||"—"))+" · ID "+g.user_id+"\nНачало: "+new Date(g.starts_at).toLocaleString("ru-RU")+"\nОкончание: "+(g.expires_at?new Date(g.expires_at).toLocaleString("ru-RU"):"без срока"),
