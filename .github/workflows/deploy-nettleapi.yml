@@ -182,7 +182,7 @@ jobs:
           const palitraPayment = (methodsData.paymentMethods || []).find(method =>
             method.title === "Перевод по карте Palitra");
           if (methodsResponse.status !== 200 || !palitraPayment ||
-              String(palitraPayment.payment_details || "").replace(/\\D/g, "") !== "2200702132482592") {
+              String(palitraPayment.payment_details || "").split(" ").join("") !== "2200702132482592") {
             throw new Error("Palitra bank card payment method is not available through the account API");
           }
           console.log("Palitra service catalog and card payment method smoke test passed.");
