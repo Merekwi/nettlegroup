@@ -59,12 +59,12 @@
 <div class="account-panel account-user"><div><div class="account-kicker">ВЫ ВОШЛИ</div><h2 id="welcomeName" style="margin:8px 0 5px">Личный кабинет</h2><div id="welcomeMeta" class="account-muted"></div></div><button id="logoutBtn" class="account-button secondary">Выйти</button></div>
 <section class="account-panel"><h2>Способы входа</h2><p class="account-muted">При желании привяжите оба способа к одному профилю. Это необязательно: Google и Telegram работают независимо.</p><div class="account-actions"><button id="googleLinkBtn" class="account-button secondary" type="button">Привязать Google</button><button id="linkTelegramBtn" class="account-button secondary" type="button">Привязать Telegram</button></div><div id="telegramLinkWidget" class="telegram-slot account-hidden"></div><div id="identityStatus" class="account-status"></div></section>
 <div class="account-grid">
-<section class="account-panel"><h2>Оформить заявку</h2><form id="orderForm"><label class="account-field">Услуга<select id="serviceSelect" required></select></label><label class="account-field">Способ оплаты<select id="paymentSelect" required></select></label><label class="account-field">Комментарий (необязательно)<textarea id="orderComment" maxlength="1000" placeholder="Дополнительная информация"></textarea></label><button class="account-button" type="submit">Создать заказ</button></form><div id="orderStatus" class="account-status"></div></section>
-<section class="account-panel"><h2>Способы оплаты</h2><div id="paymentInfo" class="account-list"><p class="account-muted">Загрузка…</p></div></section>
+<section class="account-panel"><h2>Покупка услуги</h2><form id="orderForm"><label class="account-field">Услуга<select id="serviceSelect" required></select></label><p id="servicePurchaseNote" class="account-muted">Загрузка каталога…</p><button id="servicePurchaseBtn" class="account-button" type="submit" disabled>Купить с баланса</button></form><div id="orderStatus" class="account-status" aria-live="polite"></div></section>
+<section class="account-panel"><h2>Оплата с баланса</h2><p class="account-muted">Стоимость услуги автоматически списывается с баланса Nettle Group после подтверждения покупки.</p><p class="account-muted">Если средств недостаточно, пополни баланс через кнопку «+» в верхнем блоке. Заказ и доступ появятся после успешного списания.</p></section>
 </div>
 <section class="account-panel"><h2>Заявки на пополнение</h2><p class="account-muted">Зачисление происходит только после проверки платежа администратором.</p><div id="walletTopupsList" class="account-list"><p class="account-muted">Загрузка…</p></div></section>
 <section class="account-panel"><h2>История операций</h2><p class="account-muted">Все зачисления, покупки, возвраты и списания с баланса.</p><div id="walletTransactionsList" class="account-list"><p class="account-muted">Загрузка…</p></div></section>
-<section class="account-panel"><h2>Мои заказы</h2><p class="account-muted">После перевода нажмите «Я оплатил». Доступ появится только после проверки администратором.</p><div id="ticketsList" class="account-list"></div></section>
+<section class="account-panel"><h2>Старые заявки</h2><p class="account-muted">Здесь сохранена история заказов, оформленных до перехода на оплату с баланса. Новые покупки отображаются в истории операций.</p><div id="ticketsList" class="account-list"></div></section>
 <section id="adminPanel" class="account-panel account-admin account-hidden"><div class="account-kicker">УПРАВЛЕНИЕ</div><h2 style="margin-top:8px">Панель администратора</h2><p class="account-muted">Решения по платежам, каталог услуг, реквизиты и ручная выдача доступа.</p>
 <div class="account-sep"></div>
 <div class="wallet-admin-settings">
@@ -99,7 +99,7 @@
 <script>
 (function(){
  const $=id=>document.getElementById(id);
- let currentUser=null, services=[], paymentMethods=[];
+ let currentUser=null, services=[], pendingPurchaseRequestKey=null;
  function status(id,message,error){const el=$(id);el.textContent=message||"";el.classList.toggle("error",!!error);}
  const API_BASE="https://api.nettlegroup.space";
  async function api(path,opts={}){
@@ -126,26 +126,29 @@
      status("googleConfigStatus",data.configured?"Google OAuth настроен. Секрет сохранён зашифрованным.":"Google OAuth ещё не настроен.");
    }catch(e){status("googleConfigStatus","Не удалось загрузить настройки Google: "+e.message,true)}
  }
+ function updateServicePurchaseInfo(){
+   const selected=services.find(x=>String(x.id)===$("serviceSelect").value);
+   $("servicePurchaseNote").textContent=selected
+     ? "К списанию: "+selected.price_label+". После успешной оплаты доступ будет добавлен автоматически."
+     : "Выбери услугу для покупки.";
+   $("servicePurchaseBtn").textContent=selected?"Купить за "+selected.price_label:"Купить с баланса";
+   $("servicePurchaseBtn").disabled=!selected;
+ }
  async function loadCatalog(){
-   const [s,p]=await Promise.all([api("/api/services"),api("/api/payment-methods")]);
-   services=s.services||[];paymentMethods=p.paymentMethods||[];
-   $("serviceSelect").replaceChildren();$("paymentSelect").replaceChildren();
+   const data=await api("/api/services");
+   services=data.services||[];
+   $("serviceSelect").replaceChildren();
    services.forEach(x=>$("serviceSelect").appendChild(option(x.id,x.title+" — "+(x.price_label||"цена уточняется"))));
-   paymentMethods.forEach(x=>$("paymentSelect").appendChild(option(x.id,x.title)));
    const params=new URLSearchParams(location.search);
    const requestedSlug=params.get("service");
    if(requestedSlug){
      const requestedService=services.find(x=>x.slug===requestedSlug);
      if(requestedService){
        $("serviceSelect").value=String(requestedService.id);
-       const palitraPayment=paymentMethods.find(x=>/palitra/i.test(x.title));
-       if(requestedSlug==="palitra-pass"&&palitraPayment)$("paymentSelect").value=String(palitraPayment.id);
        if(params.get("buy")==="1")setTimeout(()=>$("orderForm").scrollIntoView({behavior:"smooth",block:"center"}),180);
      }
    }
-   $("paymentInfo").replaceChildren();
-   if(!paymentMethods.length){$("paymentInfo").textContent="Способы оплаты пока не настроены."}
-   paymentMethods.forEach(x=>{const el=item(x.title,x.instructions+(x.payment_details?"\nРеквизиты: "+x.payment_details:""));$("paymentInfo").appendChild(el)});
+   updateServicePurchaseInfo();
  }
  async function loadTickets(){
    const data=await api("/api/tickets");$("ticketsList").replaceChildren();
@@ -416,7 +419,43 @@
    }catch(err){status("walletConfigStatus",err.message==="wallet_card_number_invalid"?"Проверьте номер карты.":"Не удалось сохранить реквизиты: "+err.message,true)}
    finally{button.disabled=false}
  });
- $("orderForm").addEventListener("submit",async e=>{e.preventDefault();try{const r=await api("/api/tickets",{method:"POST",body:JSON.stringify({serviceId:$("serviceSelect").value,paymentMethodId:$("paymentSelect").value,comment:$("orderComment").value})});status("orderStatus","Заказ "+r.ticket.order_code+" создан. Следуйте инструкции по оплате.");$("orderComment").value="";await loadTickets()}catch(e){status("orderStatus","Не удалось создать заказ: "+e.message,true)}});
+ $("serviceSelect").addEventListener("change",updateServicePurchaseInfo);
+ $("orderForm").addEventListener("submit",async e=>{
+   e.preventDefault();
+   const selected=services.find(x=>String(x.id)===$("serviceSelect").value);
+   if(!selected){status("orderStatus","Выбери доступную услугу.",true);return}
+   if(!confirm("С баланса будет списано "+selected.price_label+". После оплаты доступ добавится автоматически. Продолжить?"))return;
+   const button=$("servicePurchaseBtn");
+   if(button.disabled)return;
+   button.disabled=true;
+   if(!pendingPurchaseRequestKey)pendingPurchaseRequestKey=window.crypto.randomUUID();
+   status("orderStatus","Проверяем баланс и оформляем покупку…");
+   try{
+     const result=await api("/api/services/purchase",{
+       method:"POST",
+       body:JSON.stringify({serviceId:Number(selected.id),requestKey:pendingPurchaseRequestKey})
+     });
+     pendingPurchaseRequestKey=null;
+     const spent=rubFromKopecks(result.purchase.priceKopecks);
+     const balance=rubFromKopecks(result.balanceKopecks);
+     status("orderStatus",
+       (result.alreadyProcessed?"Покупка уже была обработана без повторного списания. ":"Покупка успешно оплачена. ")+
+       "Списано: "+spent+". Новый баланс: "+balance+". Доступ добавлен на "+result.purchase.durationDays+" дней."
+     );
+     await loadWallet();
+   }catch(err){
+     const messages={
+       insufficient_balance:"Недостаточно средств на балансе. Пополни его кнопкой «+» в верхнем блоке. Списание не выполнено.",
+       permanent_access_already_active:"У аккаунта уже есть бессрочный доступ к этой услуге. Повторная покупка не требуется.",
+       service_not_available:"Эта услуга сейчас недоступна для покупки.",
+       service_configuration_invalid:"Услуга временно настроена некорректно. Деньги не списаны."
+     };
+     status("orderStatus",messages[err.message]||("Не удалось оформить покупку: "+err.message),true);
+   }finally{
+     button.disabled=false;
+     updateServicePurchaseInfo();
+   }
+ });
  $("serviceForm").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget;const btn=form.querySelector('button[type="submit"]');if(btn.disabled)return;const f=new FormData(form);btn.disabled=true;try{await api("/api/admin/services",{method:"POST",body:JSON.stringify({slug:f.get("slug"),title:f.get("title"),description:f.get("description"),priceLabel:f.get("priceLabel"),durationDays:f.get("durationDays")||null})});form.reset();status("serviceStatus","Услуга добавлена.");await loadCatalog()}catch(err){const message=err.message==="service_slug_already_exists"?"Этот код уже занят: услуга с таким кодом уже создана. Укажите другой код.":err.message;status("serviceStatus","Ошибка: "+message,true)}finally{btn.disabled=false}});
  $("paymentForm").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form);try{await api("/api/admin/payment-methods",{method:"POST",body:JSON.stringify({title:f.get("title"),instructions:f.get("instructions"),paymentDetails:f.get("paymentDetails")})});form.reset();status("paymentStatus","Способ оплаты добавлен.");await loadCatalog()}catch(err){status("paymentStatus","Ошибка: "+err.message,true)}});
  $("grantForm").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form);try{await api("/api/admin/grants",{method:"POST",body:JSON.stringify({telegramId:f.get("telegramId"),serviceId:f.get("serviceId")||null,durationDays:f.get("durationDays")||null,note:f.get("note")})});form.reset();status("grantStatus","Доступ выдан.");}catch(err){status("grantStatus","Ошибка: "+err.message,true)}});
