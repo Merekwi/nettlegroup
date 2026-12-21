@@ -3964,6 +3964,11 @@ async function main(req,res,forcedPath) {
     try {
       bot=await supportBotRequest(botToken,"getMe",{});
       if(!bot||!bot.id||!bot.username)throw new Error("telegram_bot_identity_invalid");
+      const reserved=await pool.query("SELECT bot_username FROM public.vpn_support_bot_config WHERE id=1");
+      if(botToken===String(process.env.TELEGRAM_BOT_TOKEN||"").trim() ||
+         (reserved.rowCount&&String(reserved.rows[0].bot_username).toLowerCase()===String(bot.username).toLowerCase())) {
+        return out(res,409,{error:"telegram_bot_reserved_for_existing_service"});
+      }
       await supportBotRequest(botToken,"setMyCommands",{
         commands:[
           {command:"start",description:"Открыть админ-панель"},
