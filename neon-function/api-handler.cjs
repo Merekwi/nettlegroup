@@ -717,13 +717,13 @@ async function groupAdminBotReviewTopup(actorId,topupId,decision) {
     try{await client.query("ROLLBACK")}catch(_){}
     throw error;
   } finally {client.release();}
-  let userNotified=false;
+  let userNotified=null;
   if(topup.telegram_id) {
     const message=decision==="approved"
       ?"✅ Пополнение баланса подтверждено. Заказ: "+topup.order_code+". Зачислено: "+formatRubFromKopecks(topup.amount_kopecks)+". Новый баланс: "+formatRubFromKopecks(balanceAfter)+"."
       :"Пополнение по заказу "+topup.order_code+" отклонено администратором. Напиши в поддержку, если считаешь это ошибкой.";
     try { userNotified=await sendAccountTelegram(topup.telegram_id,message); }
-    catch(error) { console.warn("[group-admin-bot] account notification failed:",error.message); }
+    catch(error) { console.warn("[group-admin-bot] account notification failed:",error.message); userNotified=false; }
   }
   return {topupId:topup.id,orderCode:topup.order_code,amountKopecks:topup.amount_kopecks,balanceAfter,userNotified};
 }
@@ -857,17 +857,33 @@ async function processNettleGroupAdminBotUpdate(update,config) {
         notice="Отменено.";
         await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:"Действие отменено.",reply_markup:{inline_keyboard:[]}});
       } else if(data.startsWith("ng:topup:")) {
-        const m=data.match(/^ng:topup:(approve|reject):(\d+)$/);
+        const m=data.match(/^ng:topup:(approve|reject|confirm-approve|confirm-reject):(\d+)$/);
         if(!m)throw new Error("invalid_topup_action");
-        const decision=m[1],topupId=Number(m[2]);
-        const result=await groupAdminBotReviewTopup(actor.id,topupId,decision);
-        notice=decision==="approved"?"Зачислено "+formatRubFromKopecks(result.amountKopecks):"Пополнение отклонено";
-        await supportBotRequest(config.token,"editMessageText",{
-          chat_id:chatId,message_id:callback.message.message_id,
-          text:"Заказ "+result.orderCode+" · "+(decision==="approved"?"✅ Зачислено: "+formatRubFromKopecks(result.amountKopecks):"❌ Отклонён")+
-            (result.userNotified?"":"\\n⚠️ Не удалось отправить уведомление пользователю, но операция сохранена."),
-          reply_markup:{inline_keyboard:[]}
-        });
+        const action=m[1],topupId=Number(m[2]);
+        if(action==="approve"||action==="reject") {
+          const pending=await pool.query("SELECT order_code,amount_kopecks FROM public.wallet_topups WHERE id=$1 AND status='paid_submitted'",[topupId]);
+          if(!pending.rowCount)throw new Error("topup_not_marked_as_paid");
+          const decision=action==="approve"?"approve":"reject";
+          await supportBotRequest(config.token,"editMessageText",{
+            chat_id:chatId,message_id:callback.message.message_id,
+            text:"Подтверди действие с пополнением.\nЗаказ: "+pending.rows[0].order_code+" · #"+topupId+"\nСумма: "+formatRubFromKopecks(pending.rows[0].amount_kopecks)+"\n\n"+(decision==="approve"?"После подтверждения деньги будут зачислены на баланс.":"После подтверждения заявка будет отклонена."),
+            reply_markup:{inline_keyboard:[[
+              {text:decision==="approve"?"Подтвердить зачисление":"Подтвердить отклонение",callback_data:"ng:topup:confirm-"+decision+":"+topupId},
+              {text:"Отмена",callback_data:"ng:cancel"}
+            ]]}
+          });
+          notice="Ожидает подтверждения";
+        } else {
+          const decision=action==="confirm-approve"?"approved":"rejected";
+          const result=await groupAdminBotReviewTopup(actor.id,topupId,decision);
+          notice=decision==="approved"?"Зачислено "+formatRubFromKopecks(result.amountKopecks):"Пополнение отклонено";
+          await supportBotRequest(config.token,"editMessageText",{
+            chat_id:chatId,message_id:callback.message.message_id,
+            text:"Заказ "+result.orderCode+" · "+(decision==="approved"?"✅ Зачислено: "+formatRubFromKopecks(result.amountKopecks):"❌ Отклонён")+
+              (result.userNotified===false?"\n⚠️ Не удалось отправить уведомление пользователю, но операция сохранена.":""),
+            reply_markup:{inline_keyboard:[]}
+          });
+        }
       } else if(data.startsWith("ng:grant:revoke:")) {
         const m=data.match(/^ng:grant:revoke:(\d+)$/);
         if(!m)throw new Error("invalid_grant_id");
@@ -1068,7 +1084,11 @@ async function supportBotRequest(token,method,payload) {
     body:JSON.stringify(payload||{}),signal:AbortSignal.timeout(12000)
   });
   let data={};try{data=await response.json()}catch(_){}
-  if(!response.ok||data.ok!==true)throw new Error("telegram_"+method+"_failed");
+  if(!response.ok||data.ok!==true) {
+    const description=String(data.description||"");
+    if(method==="editMessageText"&&/message is not modified/i.test(description))return data.result||true;
+    throw new Error("telegram_"+method+"_failed");
+  }
   return data.result;
 }
 function vpnMiniAppUrl(section) {
@@ -4080,7 +4100,14 @@ async function main(req,res,forcedPath) {
       "RETURNING update_id",
       [updateId]
     );
-    if(!claimed.rowCount)return out(res,200,{ok:true,duplicate:true});
+    if(!claimed.rowCount) {
+      const current=await pool.query("SELECT status FROM public.nettlegroup_admin_bot_updates WHERE update_id=$1",[updateId]);
+      if(current.rows[0]?.status==="processed")return out(res,200,{ok:true,duplicate:true});
+      return out(res,503,{error:"telegram_update_in_progress"});
+    }
+    if(updateId%100===0) {
+      pool.query("DELETE FROM public.nettlegroup_admin_bot_updates WHERE created_at<now()-interval '30 days' AND (status<>'processing' OR updated_at<now()-interval '1 hour')").catch(error=>console.warn("[group-admin-bot] update cleanup failed:",error.message));
+    }
     try {
       await processNettleGroupAdminBotUpdate(update,config);
       await pool.query("UPDATE public.nettlegroup_admin_bot_updates SET status='processed',updated_at=now() WHERE update_id=$1",[updateId]);
