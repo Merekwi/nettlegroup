@@ -56,52 +56,33 @@
     <div class="pass-copy">
       <div class="pass-kicker">PALITRA · ДОСТУП К СЕРВЕРУ</div>
       <h1>Твоя проходка<br>в <em>Palitra.</em></h1>
-      <p class="pass-lead">Месячный доступ к серверу Palitra. Оформи заявку в личном кабинете, переведи точную сумму и отметь оплату. Администрация проверит поступление и подтвердит доступ.</p>
+      <p class="pass-lead">Месячный доступ к серверу Palitra за 149 ₽. Оплата проходит автоматически: сумма списывается с баланса Nettle Group, а доступ добавляется после успешной покупки.</p>
       <div class="pass-price"><strong>149 ₽</strong><span>за 30 дней доступа</span></div>
       <div class="pass-actions">
-        <a class="button primary" href="account.html?service=palitra-pass&amp;buy=1">Оформить заявку <span>↗</span></a>
+        <a class="button primary" href="account.html?service=palitra-pass&amp;buy=1">Купить за 149 ₽ <span>↗</span></a>
         <a class="text-link" href="palitra-rule.html">Правила сервера</a>
       </div>
     </div>
-    <aside class="pass-payment" aria-label="Реквизиты для оплаты">
-      <div class="pass-payment-kicker">ПЕРЕВОД ПО НОМЕРУ КАРТЫ</div>
-      <h2>Реквизиты оплаты</h2>
-      <p>Сначала создай заказ в личном кабинете. Переведи точную сумму и обязательно укажи номер заказа в комментарии к переводу.</p>
-      <span class="pass-card-label">Номер карты</span>
-      <div class="pass-card-number" id="passCardNumber">2200 7021 3248 2592</div>
-      <button class="pass-copy-button" id="copyPassCard" type="button">Скопировать номер карты</button>
-      <div class="pass-copy-status" id="copyPassStatus" aria-live="polite"></div>
-      <div class="pass-payment-note"><span>К оплате</span><strong>149 ₽</strong></div>
+    <aside class="pass-payment" aria-label="Оплата с баланса">
+      <div class="pass-payment-kicker">ОПЛАТА С БАЛАНСА</div>
+      <h2>Списание при покупке</h2>
+      <p>149 ₽ автоматически спишутся с баланса Nettle Group после подтверждения покупки в личном кабинете. Отдельный перевод за проходку не нужен.</p>
+      <span class="pass-card-label">СТОИМОСТЬ ПРОХОДКИ</span>
+      <div class="pass-card-number">149 ₽</div>
+      <div class="pass-payment-note"><span>Срок доступа</span><strong>30 дней</strong></div>
     </aside>
   </section>
   <section class="pass-steps">
     <h2>Как получить доступ</h2>
     <div class="pass-step-grid">
-      <article class="pass-step"><small>01 / ЗАКАЗ</small><b>Создай заявку</b><p>Открой личный кабинет, выбери «Palitra — проходка на месяц» и способ оплаты «Перевод по карте Palitra».</p></article>
-      <article class="pass-step"><small>02 / ПЕРЕВОД</small><b>Оплати 149 ₽</b><p>Переведи точную сумму на указанную карту. В комментарии укажи номер заказа, Telegram-ник и Minecraft-ник.</p></article>
-      <article class="pass-step"><small>03 / ПОДТВЕРЖДЕНИЕ</small><b>Отметь оплату</b><p>Вернись в личный кабинет, открой заказ и нажми «Я оплатил». После проверки поступления администрация подтвердит доступ.</p></article>
+      <article class="pass-step"><small>01 / АККАУНТ</small><b>Войди в Nettle Group</b><p>Открой личный кабинет и выбери «Palitra — проходка на месяц».</p></article>
+      <article class="pass-step"><small>02 / БАЛАНС</small><b>Проверь средства</b><p>На балансе аккаунта должно быть не меньше 149 ₽. При необходимости сначала пополни баланс.</p></article>
+      <article class="pass-step"><small>03 / ПОКУПКА</small><b>Купи проходку</b><p>Нажми «Купить за 149 ₽». Деньги спишутся автоматически, а доступ добавится на 30 дней.</p></article>
     </div>
-    <div class="pass-warning">Важно: заявка сама по себе не означает, что платёж уже получен. Не отправляй перевод без созданного заказа. Доступ открывается только после проверки поступления администрацией.</div>
+    <div class="pass-warning">Списание происходит только после проверки баланса. Если средств недостаточно, покупка не состоится и деньги не будут списаны. Перевод по карте для самой проходки больше не используется.</div>
   </section>
 </main>
 <footer><img class="footer-logo" src="nettle-logo.webp?v=1" alt="Nettle Group"><span>© 2026 Nettle Group</span><a href="palitra.html">← Palitra</a></footer>
-<script>
-(function(){
-  const button=document.getElementById("copyPassCard");
-  const number=document.getElementById("passCardNumber").textContent.trim();
-  const status=document.getElementById("copyPassStatus");
-  button.addEventListener("click",async()=>{
-    try{
-      await navigator.clipboard.writeText(number);
-      status.textContent="Номер карты скопирован.";
-      button.textContent="Скопировано ✓";
-    }catch(error){
-      window.prompt("Скопируйте номер карты:",number);
-      status.textContent="Скопируйте номер из открывшегося окна.";
-    }
-  });
-})();
-</script>
 <script src="winter.js?v=2" defer></script>
 </body>
 </html>
