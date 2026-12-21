@@ -901,27 +901,30 @@ async function processNettleGroupAdminBotUpdate(update,config) {
   }
   if(command==="/users"||command==="/user") {
     const term=text.replace(/^\/\w+(?:@\w+)?\s*/,"").trim().replace(/^@/,"");
-    if(!term){await supportBotSend(config.token,chatId,"Использование: /users @username или /user @username");return;}
-    const pattern="%"+term.replace(/[\\%_]/g,"\\const pattern="%"+term.replace(/[%_]/g,"\\async function loadSupportBotConfig() {")+"%";
+    if(!term){await supportBotSend(config.token,chatId,"Использование: /users @username, Telegram ID или ID аккаунта");return;}
+    const pattern="%"+term.replace(/[\\%_]/g,"\\$&")+"%";
     const found=await pool.query(
-      "SELECT u.id,u.telegram_id::text,u.telegram_username,u.display_name,u.is_admin,COALESCE(w.balance_kopecks,0) AS balance_kopecks "+
-      "FROM public.user_profiles u LEFT JOIN public.wallet_accounts w ON w.user_id=u.id "+
-      "WHERE lower(COALESCE(u.telegram_username,'')) LIKE lower($1) OR u.telegram_id::text=$2 OR COALESCE(u.display_name,'') ILIKE $1 "+
-      "ORDER BY u.id DESC LIMIT 10",
-      [pattern,term]
-    );")+"%";
-    const found=await pool.query(
-      "SELECT u.id,u.telegram_id::text,u.telegram_username,u.display_name,u.email,u.is_admin,COALESCE(w.balance_kopecks,0) AS balance_kopecks "+
+      "SELECT u.id,u.telegram_id::text AS telegram_id,u.telegram_username,u.display_name,u.email,u.is_admin,COALESCE(w.balance_kopecks,0) AS balance_kopecks "+
       "FROM public.user_profiles u LEFT JOIN public.wallet_accounts w ON w.user_id=u.id "+
       "WHERE lower(COALESCE(u.telegram_username,'')) LIKE lower($1) OR u.telegram_id::text=$2 OR u.id::text=$2 OR COALESCE(u.display_name,'') ILIKE $1 OR COALESCE(u.email,'') ILIKE $1 "+
-      "ORDER BY u.id DESC LIMIT 10",
+      "ORDER BY CASE WHEN u.telegram_id::text=$2 OR u.id::text=$2 THEN 0 ELSE 1 END,u.id DESC LIMIT 10",
       [pattern,term]
     );
     if(!found.rowCount){await supportBotSend(config.token,chatId,"Пользователи не найдены.");return;}
     for(const user of found.rows) {
-      const grants=await pool.query("SELECT s.title,g.expires_at FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE g.user_id=$1 AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) AND (s.slug IS NULL OR s.slug NOT IN ('prohod','nettlevpn')) ORDER BY g.expires_at NULLS LAST,g.created_at DESC LIMIT 5",[user.id]);
+      const grants=await pool.query(
+        "SELECT s.title,g.expires_at FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id "+
+        "WHERE g.user_id=$1 AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) "+
+        "AND (s.slug IS NULL OR s.slug NOT IN ('prohod','nettlevpn')) ORDER BY g.expires_at NULLS LAST,g.created_at DESC LIMIT 5",
+        [user.id]
+      );
       await supportBotSend(config.token,chatId,
-        (user.display_name||"Аккаунт")+" · "+(user.telegram_username?"@"+user.telegram_username:"без Telegram username")+"\nID аккаунта: "+user.id+" · TG: "+(user.telegram_id||"—")+"\nEmail: "+(user.email||"—")+"\nБаланс: "+formatRubFromKopecks(user.balance_kopecks)+"\nАдминистратор: "+(user.is_admin?"да":"нет")+"\nДействующие доступы: "+(grants.rows.map(g=>g.title+" до "+(g.expires_at?new Date(g.expires_at).toLocaleDateString("ru-RU"):"без срока")).join("; ")||"нет")
+        (user.display_name||"Аккаунт")+" · "+(user.telegram_username?"@"+user.telegram_username:(user.email||"Google аккаунт"))+
+        "\nID аккаунта: "+user.id+" · Telegram ID: "+(user.telegram_id||"—")+
+        "\nEmail: "+(user.email||"—")+
+        "\nБаланс: "+formatRubFromKopecks(user.balance_kopecks)+
+        "\nАдминистратор: "+(user.is_admin?"да":"нет")+
+        "\nДействующие доступы: "+(grants.rows.map(g=>g.title+" до "+(g.expires_at?new Date(g.expires_at).toLocaleDateString("ru-RU"):"без срока")).join("; ")||"нет")
       );
     }
     return;
