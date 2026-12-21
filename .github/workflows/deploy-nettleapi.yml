@@ -164,6 +164,29 @@ jobs:
               walletProbe.status + " " + JSON.stringify(walletProbeData));
           }
           console.log("Nettle Group wallet database smoke test passed.");
+
+          const catalogResponse = await fetch("https://api.nettlegroup.space/api/services", {
+            headers: { Origin: origin, Accept: "application/json" },
+          });
+          const catalogData = await catalogResponse.json();
+          const palitraPass = (catalogData.services || []).find(service => service.slug === "palitra-pass");
+          if (catalogResponse.status !== 200 || !palitraPass ||
+              palitraPass.price_label !== "149 ₽ / 30 дней" || Number(palitraPass.duration_days) !== 30) {
+            throw new Error("Palitra pass is missing or has an incorrect price/duration in the service catalog");
+          }
+
+          const methodsResponse = await fetch("https://api.nettlegroup.space/api/payment-methods", {
+            headers: { Origin: origin, Accept: "application/json" },
+          });
+          const methodsData = await methodsResponse.json();
+          const palitraPayment = (methodsData.paymentMethods || []).find(method =>
+            method.title === "Перевод по карте Palitra");
+          if (methodsResponse.status !== 200 || !palitraPayment ||
+              String(palitraPayment.payment_details || "").replace(/\\D/g, "") !== "2200702132482592") {
+            throw new Error("Palitra bank card payment method is not available through the account API");
+          }
+          console.log("Palitra service catalog and card payment method smoke test passed.");
+
           let lastError;
           for (let attempt = 1; attempt <= 10; attempt++) {
             try {
