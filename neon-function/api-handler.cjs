@@ -789,12 +789,19 @@ async function processNettleGroupAdminBotUpdate(update,config) {
   }
   if(callback) {
     const data=String(callback.data||"");
+    let actionCommitted=false;
     try {
-      let notice="Готово.",actionCommitted=false;
+      let notice="Готово.";
       if(data==="ng:summary") {
         const s=await groupAdminBotSummary();
         const body=formatGroupAdminBotSummary(s);
-        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:body,reply_markup:{inline_keyboard:[[{text:"↻ Обновить",callback_data:"ng:summary"},{text:"Пополнения",callback_data:"ng:topups"}],[{text:"Доступы",callback_data:"ng:grants"},{text:"Услуги",callback_data:"ng:services"}]]}});
+        await supportBotRequest(config.token,"editMessageText",{
+          chat_id:chatId,message_id:callback.message.message_id,text:body,
+          reply_markup:{inline_keyboard:[
+            [{text:"↻ Обновить",callback_data:"ng:summary"},{text:"Пополнения",callback_data:"ng:topups"}],
+            [{text:"Доступы",callback_data:"ng:grants"},{text:"Услуги",callback_data:"ng:services"}]
+          ]}
+        });
       } else if(data==="ng:topups" || data.startsWith("ng:topups:")) {
         const match=data.match(/^ng:topups(?::(\d+))?$/);
         if(!match)throw new Error("invalid_topup_page");
@@ -803,10 +810,15 @@ async function processNettleGroupAdminBotUpdate(update,config) {
         const totals=await pool.query("SELECT count(*)::int AS count,COALESCE(sum(amount_kopecks),0)::bigint AS amount_kopecks FROM public.wallet_topups WHERE status='paid_submitted'");
         const count=totals.rows[0].count;
         const offset=count?Math.min(requestedOffset,Math.floor((count-1)/10)*10):0;
-        const items=await pool.query("SELECT t.id,t.order_code,t.amount_kopecks,t.created_at,u.id AS user_id,u.telegram_username,u.display_name FROM public.wallet_topups t JOIN public.user_profiles u ON u.id=t.user_id WHERE t.status='paid_submitted' ORDER BY t.created_at ASC LIMIT 10 OFFSET $1",[offset]);
-        const end=Math.min(offset+items.rowCount,count);
+        const items=await pool.query(
+          "SELECT t.id,t.order_code,t.amount_kopecks,t.created_at,u.id AS user_id,u.telegram_username,u.display_name "+
+          "FROM public.wallet_topups t JOIN public.user_profiles u ON u.id=t.user_id "+
+          "WHERE t.status='paid_submitted' ORDER BY t.created_at ASC LIMIT 10 OFFSET $1",
+          [offset]
+        );
+        const last= Math.min(offset+items.rowCount,count);
         const heading=count
-          ?"💳 Пополнения на проверке: "+count+"\nНа сумму: "+formatRubFromKopecks(totals.rows[0].amount_kopecks)+"\nПоказаны "+(offset+1)+"–"+end+"."
+          ?"💳 Пополнения на проверке: "+count+"\nНа сумму: "+formatRubFromKopecks(totals.rows[0].amount_kopecks)+"\nПоказаны "+(offset+1)+"–"+last+"."
           :"✅ Нет пополнений, ожидающих проверки.";
         const nav=[];
         if(offset>0)nav.push({text:"← Назад",callback_data:"ng:topups:"+Math.max(0,offset-10)});
@@ -817,8 +829,13 @@ async function processNettleGroupAdminBotUpdate(update,config) {
         });
         for(const t of items.rows) {
           await supportBotSend(config.token,chatId,
-            "Заказ "+t.order_code+" · #"+t.id+"\nПользователь: "+(t.telegram_username?"@"+t.telegram_username:(t.display_name||"без имени"))+"\nID аккаунта: "+t.user_id+"\nСумма: "+formatRubFromKopecks(t.amount_kopecks)+"\nСоздан: "+new Date(t.created_at).toLocaleString("ru-RU"),
-            {inline_keyboard:[[{text:"Зачислить",callback_data:"ng:topup:approve:"+t.id},{text:"Отклонить",callback_data:"ng:topup:reject:"+t.id}]]}
+            "Заказ "+t.order_code+" · #"+t.id+"\nПользователь: "+(t.telegram_username?"@"+t.telegram_username:(t.display_name||"без имени"))+
+            "\nID аккаунта: "+t.user_id+"\nСумма: "+formatRubFromKopecks(t.amount_kopecks)+
+            "\nСоздан: "+new Date(t.created_at).toLocaleString("ru-RU"),
+            {inline_keyboard:[[
+              {text:"Зачислить",callback_data:"ng:topup:approve:"+t.id},
+              {text:"Отклонить",callback_data:"ng:topup:reject:"+t.id}
+            ]]}
           );
         }
       } else if(data==="ng:grants" || data.startsWith("ng:grants:")) {
@@ -827,46 +844,72 @@ async function processNettleGroupAdminBotUpdate(update,config) {
         const requestedOffset=Number(match[1]||0);
         if(!Number.isSafeInteger(requestedOffset)||requestedOffset<0||requestedOffset>100000)throw new Error("invalid_grant_page");
         const where="g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) AND (s.slug IS NULL OR s.slug NOT IN ('prohod','nettlevpn'))";
-        const totals=await pool.query("SELECT count(*)::int AS count FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE "+where);
+        const totals=await pool.query(
+          "SELECT count(*)::int AS count FROM public.service_grants g "+
+          "LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE "+where
+        );
         const count=totals.rows[0].count;
         const offset=count?Math.min(requestedOffset,Math.floor((count-1)/10)*10):0;
-        const items=await pool.query("SELECT g.id,g.starts_at,g.expires_at,u.id AS user_id,u.telegram_username,u.display_name,s.title FROM public.service_grants g JOIN public.user_profiles u ON u.id=g.user_id LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE "+where+" ORDER BY g.expires_at NULLS LAST,g.created_at DESC LIMIT 10 OFFSET $1",[offset]);
-        const end=Math.min(offset+items.rowCount,count);
+        const items=await pool.query(
+          "SELECT g.id,g.starts_at,g.expires_at,u.id AS user_id,u.telegram_username,u.display_name,s.title "+
+          "FROM public.service_grants g JOIN public.user_profiles u ON u.id=g.user_id "+
+          "LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE "+where+
+          " ORDER BY g.expires_at NULLS LAST,g.created_at DESC LIMIT 10 OFFSET $1",
+          [offset]
+        );
+        const last=Math.min(offset+items.rowCount,count);
         const nav=[];
         if(offset>0)nav.push({text:"← Назад",callback_data:"ng:grants:"+Math.max(0,offset-10)});
         if(offset+10<count)nav.push({text:"Дальше →",callback_data:"ng:grants:"+(offset+10)});
         await supportBotRequest(config.token,"editMessageText",{
           chat_id:chatId,message_id:callback.message.message_id,
-          text:count?"🎟 Действующие доступы: "+count+"\nПоказаны "+(offset+1)+"–"+end+".":"✅ Действующих доступов сейчас нет.",
+          text:count?"🎟 Действующие доступы: "+count+"\nПоказаны "+(offset+1)+"–"+last+".":"✅ Действующих доступов сейчас нет.",
           reply_markup:{inline_keyboard:nav.length?[nav]:[[{text:"↻ Обновить",callback_data:"ng:grants"}]]}
         });
         for(const g of items.rows) {
           await supportBotSend(config.token,chatId,
-            "Доступ #"+g.id+" · "+(g.title||"Услуга")+"\nПользователь: "+(g.telegram_username?"@"+g.telegram_username:(g.display_name||"—"))+" · ID "+g.user_id+"\nНачало: "+new Date(g.starts_at).toLocaleString("ru-RU")+"\nОкончание: "+(g.expires_at?new Date(g.expires_at).toLocaleString("ru-RU"):"без срока"),
+            "Доступ #"+g.id+" · "+(g.title||"Услуга")+
+            "\nПользователь: "+(g.telegram_username?"@"+g.telegram_username:(g.display_name||"—"))+" · ID "+g.user_id+
+            "\nНачало: "+new Date(g.starts_at).toLocaleString("ru-RU")+
+            "\nОкончание: "+(g.expires_at?new Date(g.expires_at).toLocaleString("ru-RU"):"без срока"),
             {inline_keyboard:[[{text:"Отозвать доступ",callback_data:"ng:grant:revoke:"+g.id}]]}
           );
         }
       } else if(data==="ng:services") {
         const services=await pool.query("SELECT id,title,is_active,price_label FROM public.service_catalog WHERE slug NOT IN ('prohod','nettlevpn') ORDER BY sort_order,id");
-        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:services.rowCount?"🧰 Услуги Nettle Group:":"Список услуг пуст."});
+        await supportBotRequest(config.token,"editMessageText",{
+          chat_id:chatId,message_id:callback.message.message_id,
+          text:services.rowCount?"🧰 Услуги Nettle Group:":"Список услуг пуст."
+        });
         for(const service of services.rows) {
-          await supportBotSend(config.token,chatId,service.title+" · "+service.price_label+"\nСтатус: "+(service.is_active?"активна":"выключена"),
-            {inline_keyboard:[[{text:service.is_active?"Выключить":"Включить",callback_data:"ng:service:set:"+service.id+":"+(service.is_active?"0":"1")}]]});
+          await supportBotSend(config.token,chatId,
+            service.title+" · "+service.price_label+"\nСтатус: "+(service.is_active?"активна":"выключена"),
+            {inline_keyboard:[[
+              {text:service.is_active?"Выключить":"Включить",callback_data:"ng:service:set:"+service.id+":"+(service.is_active?"0":"1")}
+            ]]}
+          );
         }
       } else if(data==="ng:cancel") {
         notice="Отменено.";
-        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:"Действие отменено.",reply_markup:{inline_keyboard:[]}});
+        await supportBotRequest(config.token,"editMessageText",{
+          chat_id:chatId,message_id:callback.message.message_id,text:"Действие отменено.",reply_markup:{inline_keyboard:[]}
+        });
       } else if(data.startsWith("ng:topup:")) {
-        const m=data.match(/^ng:topup:(approve|reject|confirm-approve|confirm-reject):(\d+)$/);
-        if(!m)throw new Error("invalid_topup_action");
-        const action=m[1],topupId=Number(m[2]);
+        const match=data.match(/^ng:topup:(approve|reject|confirm-approve|confirm-reject):(\d+)$/);
+        if(!match)throw new Error("invalid_topup_action");
+        const action=match[1],topupId=Number(match[2]);
         if(action==="approve"||action==="reject") {
-          const pending=await pool.query("SELECT order_code,amount_kopecks FROM public.wallet_topups WHERE id=$1 AND status='paid_submitted'",[topupId]);
+          const pending=await pool.query(
+            "SELECT order_code,amount_kopecks FROM public.wallet_topups WHERE id=$1 AND status='paid_submitted'",
+            [topupId]
+          );
           if(!pending.rowCount)throw new Error("topup_not_marked_as_paid");
           const decision=action==="approve"?"approve":"reject";
           await supportBotRequest(config.token,"editMessageText",{
             chat_id:chatId,message_id:callback.message.message_id,
-            text:"Подтверди действие с пополнением.\nЗаказ: "+pending.rows[0].order_code+" · #"+topupId+"\nСумма: "+formatRubFromKopecks(pending.rows[0].amount_kopecks)+"\n\n"+(decision==="approve"?"После подтверждения деньги будут зачислены на баланс.":"После подтверждения заявка будет отклонена."),
+            text:"Подтверди действие с пополнением.\nЗаказ: "+pending.rows[0].order_code+" · #"+topupId+
+              "\nСумма: "+formatRubFromKopecks(pending.rows[0].amount_kopecks)+"\n\n"+
+              (decision==="approve"?"После подтверждения деньги будут зачислены на баланс.":"После подтверждения заявка будет отклонена."),
             reply_markup:{inline_keyboard:[[
               {text:decision==="approve"?"Подтвердить зачисление":"Подтвердить отклонение",callback_data:"ng:topup:confirm-"+decision+":"+topupId},
               {text:"Отмена",callback_data:"ng:cancel"}
@@ -880,47 +923,129 @@ async function processNettleGroupAdminBotUpdate(update,config) {
           notice=decision==="approved"?"Зачислено "+formatRubFromKopecks(result.amountKopecks):"Пополнение отклонено";
           await supportBotRequest(config.token,"editMessageText",{
             chat_id:chatId,message_id:callback.message.message_id,
-            text:"Заказ "+result.orderCode+" · "+(decision==="approved"?"✅ Зачислено: "+formatRubFromKopecks(result.amountKopecks):"❌ Отклонён")+
+            text:"Заказ "+result.orderCode+" · "+
+              (decision==="approved"?"✅ Зачислено: "+formatRubFromKopecks(result.amountKopecks):"❌ Отклонён")+
               (result.userNotified===false?"\n⚠️ Не удалось отправить уведомление пользователю, но операция сохранена.":""),
             reply_markup:{inline_keyboard:[]}
           });
         }
       } else if(data.startsWith("ng:grant:revoke:")) {
-        const m=data.match(/^ng:grant:revoke:(\d+)$/);
-        if(!m)throw new Error("invalid_grant_id");
-        const grantId=Number(m[1]);
-        const client=await pool.connect();
+        const match=data.match(/^ng:grant:revoke:(\d+)$/);
+        if(!match)throw new Error("invalid_grant_id");
+        const grantId=Number(match[1]),client=await pool.connect();
         try {
           await client.query("BEGIN");
           const changed=await client.query(
-            "UPDATE public.service_grants g SET status='revoked' WHERE g.id=$1 AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) AND NOT EXISTS (SELECT 1 FROM public.service_catalog s WHERE s.id=g.service_id AND s.slug IN ('prohod','nettlevpn')) RETURNING g.id,g.user_id",
+            "UPDATE public.service_grants g SET status='revoked' WHERE g.id=$1 AND g.status='active' AND g.starts_at<=now() "+
+            "AND (g.expires_at IS NULL OR g.expires_at>now()) AND NOT EXISTS "+
+            "(SELECT 1 FROM public.service_catalog s WHERE s.id=g.service_id AND s.slug IN ('prohod','nettlevpn')) "+
+            "RETURNING g.id,g.user_id",
             [grantId]
           );
           if(!changed.rowCount)throw new Error("grant_not_found_or_not_allowed");
-          await client.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'admin_bot_grant_revoked','service_grant',$2,$3::jsonb)",[actor.id,String(grantId),JSON.stringify({targetUserId:changed.rows[0].user_id,source:"telegram_admin_bot"})]);
+          await client.query(
+            "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'admin_bot_grant_revoked','service_grant',$2,$3::jsonb)",
+            [actor.id,String(grantId),JSON.stringify({targetUserId:changed.rows[0].user_id,source:"telegram_admin_bot"})]
+          );
           await client.query("COMMIT");
           actionCommitted=true;
         } catch(error) {
+          try { await client.query("ROLLBACK"); } catch(_) {}
+          throw error;
+        } finally { client.release(); }
+        await supportBotRequest(config.token,"editMessageText",{
+          chat_id:chatId,message_id:callback.message.message_id,text:"Доступ #"+grantId+" отозван.",reply_markup:{inline_keyboard:[]}
+        });
+        notice="Доступ отозван";
+      } else if(data.startsWith("ng:service:set:")) {
+        const match=data.match(/^ng:service:set:(\d+):(0|1)$/);
+        if(!match)throw new Error("invalid_service_id");
+        const serviceId=Number(match[1]),desiredActive=match[2]==="1",client=await pool.connect();
+        let service;
+        try {
+          await client.query("BEGIN");
+          const found=await client.query(
+            "SELECT id,title,is_active FROM public.service_catalog WHERE id=$1 AND slug NOT IN ('prohod','nettlevpn') FOR UPDATE",
+            [serviceId]
+          );
+          if(!found.rowCount)throw new Error("service_not_found_or_not_allowed");
+          const current=found.rows[0];
+          if(current.is_active!==desiredActive) {
+            const changed=await client.query(
+              "UPDATE public.service_catalog SET is_active=$2,updated_at=now() WHERE id=$1 RETURNING id,title,is_active",
+              [serviceId,desiredActive]
+            );
+            service=changed.rows[0];
+            await client.query(
+              "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'admin_bot_service_toggled','service_catalog',$2,$3::jsonb)",
+              [actor.id,String(serviceId),JSON.stringify({active:desiredActive,previousActive:current.is_active,source:"telegram_admin_bot"})]
+            );
+          } else service=current;
+          await client.query("COMMIT");
+          actionCommitted=true;
+        } catch(error) {
+          try { await client.query("ROLLBACK"); } catch(_) {}
+          throw error;
+        } finally { client.release(); }
+        notice=service.title+(service.is_active?" включена":" выключена");
+        await supportBotRequest(config.token,"editMessageText",{
+          chat_id:chatId,message_id:callback.message.message_id,text:"Услуга «"+service.title+"»: "+(service.is_active?"активна":"выключена")
+        });
+      } else {
+        notice="Неизвестная команда";
+      }
       if(callback.id&&!String(callback.id).startsWith("cmd_")) {
-        const callbackText=actionCommitted?"Изменение сохранено, но не удалось обновить сообщение. Открой список заново.":
-          error.message==="topup_not_marked_as_paid"?"Заявка уже обработана или больше не ожидает проверки":
-          error.message==="topup_not_found"?"Заявка не найдена":
-          error.message==="grant_not_found_or_not_allowed"?"Доступ уже не действует или не может быть отозван здесь":
-          "Не удалось выполнить действие";
+        await supportBotRequest(config.token,"answerCallbackQuery",{callback_query_id:callback.id,text:notice});
+      }
+    } catch(error) {
+      if(callback.id&&!String(callback.id).startsWith("cmd_")) {
+        const callbackText=actionCommitted
+          ?"Изменение сохранено, но не удалось обновить сообщение. Открой список заново."
+          :error.message==="topup_not_marked_as_paid"
+            ?"Заявка уже обработана или больше не ожидает проверки"
+            :error.message==="topup_not_found"
+              ?"Заявка не найдена"
+              :error.message==="grant_not_found_or_not_allowed"
+                ?"Доступ уже не действует или не может быть отозван здесь"
+                :"Не удалось выполнить действие";
         if(error.message==="topup_not_marked_as_paid") {
           try {
             const id=Number(String(callback.data||"").match(/(\d+)$/)?.[1]||0);
             const state=await pool.query("SELECT order_code,status FROM public.wallet_topups WHERE id=$1",[id]);
             const status=state.rows[0]?.status;
-            const label={pending:"ожидает оплаты",paid_submitted:"ожидает проверки",approved:"уже зачислено",rejected:"отклонено",cancelled:"отменено"}[status]||"не найдена";
-            await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:"Заявка "+(state.rows[0]?.order_code||"")+" · "+label+". Повторное действие недоступно.",reply_markup:{inline_keyboard:[]}});
-          } catch(editError) { console.warn("[group-admin-bot] stale top-up button cleanup failed:",editError.message); }
+            const label={
+              pending:"ожидает оплаты",
+              paid_submitted:"ожидает проверки",
+              approved:"уже зачислено",
+              rejected:"отклонено",
+              cancelled:"отменено"
+            }[status]||"не найдена";
+            await supportBotRequest(config.token,"editMessageText",{
+              chat_id:chatId,message_id:callback.message.message_id,
+              text:"Заявка "+(state.rows[0]?.order_code||"")+" · "+label+". Повторное действие недоступно.",
+              reply_markup:{inline_keyboard:[]}
+            });
+          } catch(editError) {
+            console.warn("[group-admin-bot] stale top-up button cleanup failed:",editError.message);
+          }
         } else if(error.message==="grant_not_found_or_not_allowed") {
-          try { await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:"Доступ уже не действует или не может быть отозван через эту панель.",reply_markup:{inline_keyboard:[]}}); }
-          catch(editError) { console.warn("[group-admin-bot] stale grant button cleanup failed:",editError.message); }
+          try {
+            await supportBotRequest(config.token,"editMessageText",{
+              chat_id:chatId,message_id:callback.message.message_id,
+              text:"Доступ уже не действует или не может быть отозван через эту панель.",
+              reply_markup:{inline_keyboard:[]}
+            });
+          } catch(editError) {
+            console.warn("[group-admin-bot] stale grant button cleanup failed:",editError.message);
+          }
         }
-        try { await supportBotRequest(config.token,"answerCallbackQuery",{callback_query_id:callback.id,text:callbackText,show_alert:true}); }
-        catch(telegramError) { console.warn("[group-admin-bot] callback answer failed:",telegramError.message); }
+        try {
+          await supportBotRequest(config.token,"answerCallbackQuery",{
+            callback_query_id:callback.id,text:callbackText,show_alert:true
+          });
+        } catch(telegramError) {
+          console.warn("[group-admin-bot] callback answer failed:",telegramError.message);
+        }
       }
     }
     return;
