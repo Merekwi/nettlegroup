@@ -1,9 +1,107 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Palitra — Купить проходку</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="winter.css?v=3">
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f1eee4">
+<title>Palitra — Купить проходку</title>
+<meta name="description" content="Покупка месячной проходки на сервер Palitra.">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="winter.css?v=3">
 <link rel="icon" type="image/webp" href="nettle-logo.webp?v=1">
+<style>
+.pass-page{max-width:1120px;margin:0 auto;padding:68px 28px 100px}
+.pass-hero{display:grid;grid-template-columns:1.04fr .96fr;gap:clamp(28px,6vw,76px);align-items:center}
+.pass-kicker{font-size:10px;letter-spacing:.2em;font-weight:800;color:#7a806d}
+.pass-copy h1{font:400 clamp(48px,7vw,86px)/.98 Georgia,serif;letter-spacing:-.065em;margin:20px 0}
+.pass-copy h1 em{color:var(--orange);font-style:normal}
+.pass-lead{max-width:520px;color:#717466;font-size:16px;line-height:1.85}
+.pass-price{display:flex;align-items:baseline;gap:14px;margin:28px 0 24px}
+.pass-price strong{font:800 clamp(44px,6vw,66px)/1 Manrope,sans-serif;letter-spacing:-.06em;color:var(--forest)}
+.pass-price span{font-size:13px;color:#777969}
+.pass-actions{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.pass-actions .button{justify-content:center}
+.pass-payment{border:1px solid rgba(40,48,35,.18);border-radius:24px;padding:clamp(24px,4vw,36px);background:linear-gradient(145deg,#fffaf0,#e9e3d4);box-shadow:0 24px 70px rgba(48,50,35,.09);position:relative;overflow:hidden}
+.pass-payment:after{content:"";position:absolute;width:220px;height:220px;border-radius:50%;background:#c45a3110;right:-95px;top:-105px;pointer-events:none}
+.pass-payment-kicker{font-size:9px;letter-spacing:.18em;font-weight:800;color:#a15c39}
+.pass-payment h2{font:800 25px Manrope,sans-serif;letter-spacing:-.04em;margin:12px 0 7px}
+.pass-payment p{color:#777969;font-size:13px;line-height:1.65}
+.pass-card-label{display:block;margin:25px 0 8px;font-size:10px;letter-spacing:.12em;font-weight:800;color:#777969;text-transform:uppercase}
+.pass-card-number{font:800 clamp(23px,3vw,30px)/1.3 Manrope,sans-serif;letter-spacing:.045em;white-space:nowrap;color:#27372b}
+.pass-copy-button{margin-top:18px;border:1px solid rgba(40,48,35,.2);background:#26382b;color:#f8f2df;border-radius:999px;padding:12px 18px;font:700 12px 'DM Sans',sans-serif;cursor:pointer;transition:transform .2s,background .2s}
+.pass-copy-button:hover{transform:translateY(-2px);background:#c45a31}
+.pass-copy-status{min-height:20px;margin-top:8px;font-size:12px;color:#66704f}
+.pass-payment-note{margin-top:24px;padding-top:20px;border-top:1px solid rgba(40,48,35,.14);display:flex;justify-content:space-between;gap:15px;align-items:center}
+.pass-payment-note span{font-size:11px;color:#777969}
+.pass-payment-note strong{font:800 19px Manrope,sans-serif;color:var(--forest)}
+.pass-steps{margin-top:64px;border-top:1px solid var(--line);padding-top:30px}
+.pass-steps h2{font:400 clamp(30px,4vw,42px)/1.1 Georgia,serif;margin:0 0 22px}
+.pass-step-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.pass-step{border:1px solid var(--line);border-radius:18px;padding:22px;background:rgba(255,250,240,.58)}
+.pass-step small{display:block;font:800 10px Manrope,sans-serif;color:var(--orange);letter-spacing:.15em;margin-bottom:12px}
+.pass-step b{display:block;font:800 15px Manrope,sans-serif;margin-bottom:7px}
+.pass-step p{font-size:12px;color:#777969;line-height:1.7;margin:0}
+.pass-warning{margin-top:20px;padding:18px 20px;border-radius:14px;background:#e8e0ce;color:#626554;font-size:12px;line-height:1.75}
+@media(max-width:760px){.pass-page{padding:42px 18px 68px}.pass-hero{grid-template-columns:1fr;gap:28px}.pass-copy h1{font-size:clamp(48px,14vw,72px)}.pass-payment{border-radius:20px}.pass-steps{margin-top:42px}.pass-step-grid{grid-template-columns:1fr}.pass-card-number{font-size:clamp(21px,6vw,28px)}}
+</style>
 </head>
-<body><header class="nav"><a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true"><img src="nettle-logo.webp?v=1" alt=""></span><span class="brand-type">NETTLE<span>GROUP</span></span></a><nav><a href="palitra.html">Palitra</a><a href="palitra-rule.html">Правила</a></nav><a class="nav-button" href="index.html">На главную</a></header>
-<main class="inner purchase"><div class="eyebrow">PALITRA · ACCESS</div><h1>Доступ к<br><span>серверу Palitra</span></h1><p class="lead">Стоимость проходки — <strong>149 ₽ / месяц</strong>.</p>
-<div class="purchase-box"><div class="price">149 ₽ <span>/ месяц</span></div><h2>Как оплатить</h2><ol class="payment-steps"><li>Откройте приложение своего банка и выберите перевод <strong>по номеру карты</strong>.</li><li>Введите номер карты:</li></ol><div class="card-number">2200 7021 3248 2592</div><ol class="payment-steps" start="3"><li>Укажите сумму <strong>149 ₽</strong>.</li><li>В комментарии к переводу обязательно укажите <strong>ваш никнейм в Telegram и Minecraft</strong>.</li><li>После перевода сохраните чек и отправьте его администрации для подтверждения доступа.</li></ol><div class="notice">⚠️ Перед оплатой обязательно ознакомьтесь с действующими правилами сервера.</div><a class="button dark" href="palitra-rule.html">Прочитать правила</a></div></main><footer><img class="footer-logo" src="nettle-logo.webp?v=1" alt="Nettle Group"><span>© 2026 Nettle Group</span><a href="palitra.html">← Palitra</a></footer><script src="winter.js?v=2" defer></script>
-</body></html>
+<body>
+<header class="nav">
+  <a class="brand" href="index.html" aria-label="Nettle Group — главная"><span class="brand-mark" aria-hidden="true"><img src="nettle-logo.webp?v=1" alt=""></span><span class="brand-type">NETTLE<span>GROUP</span></span></a>
+  <nav><a href="palitra.html">Palitra</a><a href="palitra-rule.html">Правила</a></nav>
+  <a class="nav-button" href="account.html">Личный кабинет</a>
+</header>
+<main class="pass-page">
+  <section class="pass-hero">
+    <div class="pass-copy">
+      <div class="pass-kicker">PALITRA · ДОСТУП К СЕРВЕРУ</div>
+      <h1>Твоя проходка<br>в <em>Palitra.</em></h1>
+      <p class="pass-lead">Месячный доступ к серверу Palitra. Оформи заявку в личном кабинете, переведи точную сумму и отметь оплату. Администрация проверит поступление и подтвердит доступ.</p>
+      <div class="pass-price"><strong>149 ₽</strong><span>за 30 дней доступа</span></div>
+      <div class="pass-actions">
+        <a class="button primary" href="account.html?service=palitra-pass&amp;buy=1">Оформить заявку <span>↗</span></a>
+        <a class="text-link" href="palitra-rule.html">Правила сервера</a>
+      </div>
+    </div>
+    <aside class="pass-payment" aria-label="Реквизиты для оплаты">
+      <div class="pass-payment-kicker">ПЕРЕВОД ПО НОМЕРУ КАРТЫ</div>
+      <h2>Реквизиты оплаты</h2>
+      <p>Используй этот номер карты для оплаты проходки. Сначала создай заявку в личном кабинете, чтобы получить её номер.</p>
+      <span class="pass-card-label">Номер карты</span>
+      <div class="pass-card-number" id="passCardNumber">2200 7021 3248 2592</div>
+      <button class="pass-copy-button" id="copyPassCard" type="button">Скопировать номер карты</button>
+      <div class="pass-copy-status" id="copyPassStatus" aria-live="polite"></div>
+      <div class="pass-payment-note"><span>К оплате</span><strong>149 ₽</strong></div>
+    </aside>
+  </section>
+  <section class="pass-steps">
+    <h2>Как получить доступ</h2>
+    <div class="pass-step-grid">
+      <article class="pass-step"><small>01 / ЗАЯВКА</small><b>Создай заказ</b><p>Войди в личный кабинет по кнопке выше. Выбери «Palitra — проходка на месяц» и способ оплаты переводом по карте.</p></article>
+      <article class="pass-step"><small>02 / ПЕРЕВОД</small><b>Оплати 149 ₽</b><p>Переведи точную сумму на указанную карту. В комментарии к переводу укажи номер заказа, свой Telegram-ник и Minecraft-ник.</p></article>
+      <article class="pass-step"><small>03 / ПОДТВЕРЖДЕНИЕ</small><b>Отправь оплату на проверку</b><p>Вернись в личный кабинет, открой созданный заказ и нажми «Я оплатил». После проверки администрация подтвердит доступ.</p></article>
+    </div>
+    <div class="pass-warning">Важно: заявка сама по себе не означает, что платёж уже получен. Не отправляй перевод без созданного заказа и обязательно проверь правила сервера перед покупкой.</div>
+  </section>
+</main>
+<footer><img class="footer-logo" src="nettle-logo.webp?v=1" alt="Nettle Group"><span>© 2026 Nettle Group</span><a href="palitra.html">← Palitra</a></footer>
+<script>
+(function(){
+  const button=document.getElementById("copyPassCard");
+  const number=document.getElementById("passCardNumber").textContent.trim();
+  const status=document.getElementById("copyPassStatus");
+  button.addEventListener("click",async()=>{
+    try{
+      await navigator.clipboard.writeText(number);
+      status.textContent="Номер карты скопирован.";
+      button.textContent="Скопировано ✓";
+    }catch(error){
+      window.prompt("Скопируйте номер карты:",number);
+      status.textContent="Скопируйте номер из открывшегося окна.";
+    }
+  });
+})();
+</script>
+<script src="winter.js?v=2" defer></script>
+</body>
+</html>
