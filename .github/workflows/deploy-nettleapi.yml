@@ -201,6 +201,25 @@ jobs:
             throw new Error("Wallet service purchase must require an authenticated account");
           }
           console.log("Palitra balance-purchase catalog and authentication smoke test passed.");
+          const adminPanelAnonymous = await fetch(base + "/api/admin/group-bot/status", {
+            headers: { Origin: origin, Accept: "application/json" },
+          });
+          const adminPanelAnonymousData = await adminPanelAnonymous.json();
+          if (adminPanelAnonymous.status !== 401 ||
+              adminPanelAnonymousData.error !== "authentication_required") {
+            throw new Error("Nettle Group admin bot settings must require an authenticated admin session");
+          }
+
+          const adminWebhookWithoutSecret = await fetch(base + "/api/telegram/admin/webhook", {
+            method: "POST",
+            headers: { Origin: origin, "Content-Type": "application/json" },
+            body: JSON.stringify({ message: { text: "/start" } }),
+          });
+          if (adminWebhookWithoutSecret.status !== 403) {
+            throw new Error("Nettle Group admin Telegram webhook accepted a request without its secret");
+          }
+          console.log("Nettle Group admin setup authentication and webhook secret checks passed.");
+
 
           let lastError;
           for (let attempt = 1; attempt <= 10; attempt++) {
