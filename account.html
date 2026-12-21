@@ -331,8 +331,9 @@
    $("welcomeMeta").textContent=identityMeta.join(" · ")||"Аккаунт Nettle Group";
    $("googleLinkBtn").textContent=currentUser.googleLinked?"Google подключён":"Привязать Google";
    $("googleLinkBtn").disabled=!!currentUser.googleLinked;
-   $("linkTelegramBtn").textContent=currentUser.telegramLinked?"Telegram подключён":"Привязать Telegram";
-   $("linkTelegramBtn").disabled=!!currentUser.telegramLinked;
+   const adminGoogleProfile=!!currentUser.isAdmin&&!!currentUser.googleLinked&&!currentUser.telegramLinked;
+   $("linkTelegramBtn").textContent=currentUser.telegramLinked?"Telegram подключён":adminGoogleProfile?"Права администратора подтверждены":"Привязать Telegram";
+   $("linkTelegramBtn").disabled=!!currentUser.telegramLinked||adminGoogleProfile;
    $("telegramLinkWidget").classList.add("account-hidden");
    $("adminPanel").classList.toggle("account-hidden",!currentUser.isAdmin);
    await loadCatalog();await loadTickets();await loadWallet();
