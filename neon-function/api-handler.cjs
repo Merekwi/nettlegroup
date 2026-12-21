@@ -798,20 +798,19 @@ async function processNettleGroupAdminBotUpdate(update,config) {
       } else if(data==="ng:topups" || data.startsWith("ng:topups:")) {
         const match=data.match(/^ng:topups(?::(\d+))?$/);
         if(!match)throw new Error("invalid_topup_page");
-        const offset=Number(match[1]||0);
-        if(!Number.isSafeInteger(offset)||offset<0||offset>100000)throw new Error("invalid_topup_page");
-        const [totals,items]=await Promise.all([
-          pool.query("SELECT count(*)::int AS count,COALESCE(sum(amount_kopecks),0)::bigint AS amount_kopecks FROM public.wallet_topups WHERE status='paid_submitted'"),
-          pool.query("SELECT t.id,t.order_code,t.amount_kopecks,t.created_at,u.id AS user_id,u.telegram_username,u.display_name FROM public.wallet_topups t JOIN public.user_profiles u ON u.id=t.user_id WHERE t.status='paid_submitted' ORDER BY t.created_at ASC LIMIT 10 OFFSET $1",[offset])
-        ]);
+        const requestedOffset=Number(match[1]||0);
+        if(!Number.isSafeInteger(requestedOffset)||requestedOffset<0||requestedOffset>100000)throw new Error("invalid_topup_page");
+        const totals=await pool.query("SELECT count(*)::int AS count,COALESCE(sum(amount_kopecks),0)::bigint AS amount_kopecks FROM public.wallet_topups WHERE status='paid_submitted'");
         const count=totals.rows[0].count;
+        const offset=count?Math.min(requestedOffset,Math.floor((count-1)/10)*10):0;
+        const items=await pool.query("SELECT t.id,t.order_code,t.amount_kopecks,t.created_at,u.id AS user_id,u.telegram_username,u.display_name FROM public.wallet_topups t JOIN public.user_profiles u ON u.id=t.user_id WHERE t.status='paid_submitted' ORDER BY t.created_at ASC LIMIT 10 OFFSET $1",[offset]);
         const end=Math.min(offset+items.rowCount,count);
         const heading=count
           ?"💳 Пополнения на проверке: "+count+"\nНа сумму: "+formatRubFromKopecks(totals.rows[0].amount_kopecks)+"\nПоказаны "+(offset+1)+"–"+end+"."
           :"✅ Нет пополнений, ожидающих проверки.";
         const nav=[];
-        if(offset>0)nav.push({text:"← Новее",callback_data:"ng:topups:"+Math.max(0,offset-10)});
-        if(offset+10<count)nav.push({text:"Старее →",callback_data:"ng:topups:"+(offset+10)});
+        if(offset>0)nav.push({text:"← Назад",callback_data:"ng:topups:"+Math.max(0,offset-10)});
+        if(offset+10<count)nav.push({text:"Дальше →",callback_data:"ng:topups:"+(offset+10)});
         await supportBotRequest(config.token,"editMessageText",{
           chat_id:chatId,message_id:callback.message.message_id,text:heading,
           reply_markup:{inline_keyboard:nav.length?[nav]:[[{text:"↻ Обновить",callback_data:"ng:topups"}]]}
@@ -825,18 +824,17 @@ async function processNettleGroupAdminBotUpdate(update,config) {
       } else if(data==="ng:grants" || data.startsWith("ng:grants:")) {
         const match=data.match(/^ng:grants(?::(\d+))?$/);
         if(!match)throw new Error("invalid_grant_page");
-        const offset=Number(match[1]||0);
-        if(!Number.isSafeInteger(offset)||offset<0||offset>100000)throw new Error("invalid_grant_page");
+        const requestedOffset=Number(match[1]||0);
+        if(!Number.isSafeInteger(requestedOffset)||requestedOffset<0||requestedOffset>100000)throw new Error("invalid_grant_page");
         const where="g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) AND (s.slug IS NULL OR s.slug NOT IN ('prohod','nettlevpn'))";
-        const [totals,items]=await Promise.all([
-          pool.query("SELECT count(*)::int AS count FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE "+where),
-          pool.query("SELECT g.id,g.starts_at,g.expires_at,u.id AS user_id,u.telegram_username,u.display_name,s.title FROM public.service_grants g JOIN public.user_profiles u ON u.id=g.user_id LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE "+where+" ORDER BY g.expires_at NULLS LAST,g.created_at DESC LIMIT 10 OFFSET $1",[offset])
-        ]);
+        const totals=await pool.query("SELECT count(*)::int AS count FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE "+where);
         const count=totals.rows[0].count;
+        const offset=count?Math.min(requestedOffset,Math.floor((count-1)/10)*10):0;
+        const items=await pool.query("SELECT g.id,g.starts_at,g.expires_at,u.id AS user_id,u.telegram_username,u.display_name,s.title FROM public.service_grants g JOIN public.user_profiles u ON u.id=g.user_id LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE "+where+" ORDER BY g.expires_at NULLS LAST,g.created_at DESC LIMIT 10 OFFSET $1",[offset]);
         const end=Math.min(offset+items.rowCount,count);
         const nav=[];
-        if(offset>0)nav.push({text:"← Новее",callback_data:"ng:grants:"+Math.max(0,offset-10)});
-        if(offset+10<count)nav.push({text:"Старее →",callback_data:"ng:grants:"+(offset+10)});
+        if(offset>0)nav.push({text:"← Назад",callback_data:"ng:grants:"+Math.max(0,offset-10)});
+        if(offset+10<count)nav.push({text:"Дальше →",callback_data:"ng:grants:"+(offset+10)});
         await supportBotRequest(config.token,"editMessageText",{
           chat_id:chatId,message_id:callback.message.message_id,
           text:count?"🎟 Действующие доступы: "+count+"\nПоказаны "+(offset+1)+"–"+end+".":"✅ Действующих доступов сейчас нет.",
@@ -878,7 +876,7 @@ async function processNettleGroupAdminBotUpdate(update,config) {
         try {
           await client.query("BEGIN");
           const changed=await client.query(
-            "UPDATE public.service_grants g SET status='revoked' FROM public.service_catalog s WHERE g.id=$1 AND g.service_id=s.id AND s.slug NOT IN ('prohod','nettlevpn') AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) RETURNING g.id,g.user_id",
+            "UPDATE public.service_grants g SET status='revoked' WHERE g.id=$1 AND g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) AND NOT EXISTS (SELECT 1 FROM public.service_catalog s WHERE s.id=g.service_id AND s.slug IN ('prohod','nettlevpn')) RETURNING g.id,g.user_id",
             [grantId]
           );
           if(!changed.rowCount)throw new Error("grant_not_found_or_not_allowed");
@@ -992,7 +990,7 @@ async function processNettleGroupAdminBotUpdate(update,config) {
     const targetSpec=String(parts[1]||"").trim().toLowerCase();
     const slug=String(parts[2]||"").trim().toLowerCase();
     const days=Number(parts[3]);
-    if(!/^(?:@[a-z0-9_]{3,32}|id:[1-9]\d{0,18}|tg:[1-9]\d{0,19})$/.test(targetSpec)||!/^[a-z0-9-]{2,80}$/.test(slug)||!Number.isInteger(days)||days<1||days>36500) {
+    if(!/^(?:@[a-z0-9_]{3,32}|id:[1-9]\d{0,18}|tg:[1-9]\d{0,18})$/.test(targetSpec)||!/^[a-z0-9-]{2,80}$/.test(slug)||!Number.isInteger(days)||days<1||days>36500) {
       await supportBotSend(config.token,chatId,"Использование: /grant @username|id:ID|tg:ID slug дни\nНапример: /grant @player palitra-pass 30\nДля Google-аккаунта: /grant id:3 palitra-pass 30");return;
     }
     const client=await pool.connect();
