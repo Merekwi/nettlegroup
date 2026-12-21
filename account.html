@@ -341,7 +341,7 @@
  window.onTelegramAuth=async function(user){
    const target=currentUser?"identityStatus":"loginStatus";
    status(target,"Проверяем подпись Telegram…");
-   try{await api("/api/auth/telegram",{method:"POST",body:JSON.stringify(user)});await refresh();status("identityStatus","Telegram подключён к этому аккаунту.")}
+   try{const result=await api("/api/auth/telegram",{method:"POST",body:JSON.stringify(user)});await refresh();status("identityStatus",result.adminIdentityVerified?"Администраторские права подтверждены через Telegram.":"Telegram подключён к этому аккаунту.")}
    catch(e){const message=e.message==="telegram_already_linked"?"Этот Telegram уже привязан к другому аккаунту.":e.message==="admin_identity_link_requires_admin_session"?"Для привязки администраторского Telegram сначала войдите через него.":"Не удалось войти через Telegram: "+e.message;status(target,message,true)}
  };
  $("googleConfigForm").addEventListener("submit",async e=>{
