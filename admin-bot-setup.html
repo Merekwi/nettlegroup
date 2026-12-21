@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#081b27">
+<meta name="robots" content="noindex,nofollow">
+<title>Подключение Telegram-бота — Nettle Group</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="icon" type="image/webp" href="nettle-logo.webp?v=1">
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 75% -10%,#31584d66,transparent 35%),#081b27;color:#edf5ee;font:14px/1.65 "DM Sans",sans-serif;display:grid;place-items:center;padding:22px}.setup{width:min(100%,620px);border:1px solid rgba(222,239,231,.14);border-radius:24px;padding:clamp(22px,5vw,42px);background:linear-gradient(145deg,#122f3b,#0b202c);box-shadow:0 30px 100px #0006}.brand{display:flex;align-items:center;gap:12px;font:800 12px Manrope,sans-serif;letter-spacing:.15em;margin-bottom:32px}.brand img{width:39px;height:39px;object-fit:contain}.brand small{display:block;color:#9bb0aa;font:600 9px "DM Sans";letter-spacing:.2em;margin-top:3px}.eyebrow{font-size:10px;font-weight:800;letter-spacing:.2em;color:#b4d48e}h1{font:800 clamp(28px,6vw,42px)/1.1 Manrope,sans-serif;letter-spacing:-.05em;margin:10px 0 12px}.lead{color:#a7bab4;margin:0 0 24px}.notice{padding:14px 15px;border:1px solid rgba(180,212,142,.25);background:#b4d48e10;border-radius:13px;color:#cbdcbd;font-size:12px;margin:17px 0 22px}.field{display:grid;gap:8px;margin:18px 0}.field label{font-size:11px;color:#afc0bb;font-weight:700}.field input{width:100%;border:1px solid rgba(222,239,231,.18);background:#071d28;color:#fff;border-radius:11px;padding:14px;outline:none;font-size:14px}.field input:focus{border-color:#b4d48e}.actions{display:flex;gap:10px;flex-wrap:wrap}.button{border:1px solid rgba(222,239,231,.17);border-radius:11px;padding:12px 17px;color:#edf5ee;background:transparent;font:700 12px "DM Sans";cursor:pointer;text-decoration:none}.button.primary{background:#b4d48e;color:#14251d;border-color:#b4d48e}.button:disabled{opacity:.5;cursor:wait}.status{min-height:22px;margin-top:14px;font-size:12px;color:#b4d48e}.status.error{color:#ffa59a}.bot-link{display:none;margin-top:22px;padding:18px;border:1px solid rgba(180,212,142,.25);border-radius:14px;background:#b4d48e10}.bot-link a{color:#d7ebb6;font-weight:800}.footer{margin-top:24px;color:#79928c;font-size:11px}
+</style>
+</head>
+<body>
+<main class="setup">
+ <a class="brand" href="admin-panel.html"><img src="nettle-logo.webp?v=1" alt=""><span>NETTLE GROUP<small>BOT CONNECTION</small></span></a>
+ <div class="eyebrow">ONE-TIME ADMIN SETUP</div>
+ <h1>Подключить Telegram-бота</h1>
+ <p class="lead">Вставь токен, который выдал @BotFather. Сервер проверит бота, зарегистрирует защищённый webhook и включит команды администрирования.</p>
+ <div class="notice">Страница доступна только после входа в аккаунт администратора @merekwi. Токен передаётся по HTTPS, шифруется на сервере и не публикуется в GitHub или HTML. После сохранения поле очищается.</div>
+ <div id="botState" class="notice">Проверяем подключение…</div>
+ <form id="botSetupForm">
+  <div class="field"><label for="botToken">Токен Telegram-бота</label><input id="botToken" type="password" placeholder="123456789:AA..." minlength="25" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" required></div>
+  <div class="actions"><button id="submitBtn" class="button primary" type="submit">Проверить и подключить бота</button><a class="button" href="admin-panel.html">Вернуться в панель</a></div>
+ </form>
+ <div class="status" id="setupStatus" aria-live="polite"></div>
+ <div class="bot-link" id="botLink"><strong>Бот успешно подключён.</strong><p id="botName"></p><a id="openBot" href="#" target="_blank" rel="noopener">Открыть бота в Telegram ↗</a></div>
+ <div class="footer">Для отключения или замены бота используй эту страницу повторно. Старый webhook будет заменён новым.</div>
+</main>
+<script>
+(function(){
+ const $=id=>document.getElementById(id),API="https://api.nettlegroup.space";
+ function status(text,error=false){$("setupStatus").textContent=text;$("setupStatus").classList.toggle("error",!!error)}
+ async function api(path,opts={}){
+  const headers={...(opts.headers||{})};
+  if(opts.body&&!headers["Content-Type"])headers["Content-Type"]="application/json";
+  const response=await fetch(API+path,{credentials:"include",...opts,headers});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(data.error||("HTTP "+response.status));
+  return data;
+ }
+ async function loadState(){
+  try{
+   const data=await api("/api/admin/group-bot/status");
+   $("botState").textContent=data.configured
+     ?"Сейчас подключён бот @"+data.username+". Замена токена переключит webhook на новый бот."
+     :"Бот ещё не подключён. Вставь токен ниже.";
+  }catch(e){$("botState").textContent="Не удалось проверить статус: "+e.message}
+ }
+ $("botSetupForm").addEventListener("submit",async e=>{
+  e.preventDefault();
+  const token=$("botToken").value.trim();
+  if(!/^[0-9]{5,20}:[A-Za-z0-9_-]{20,}$/.test(token)){status("Похоже, это не полный токен BotFather. Проверь его.",true);return}
+  const btn=$("submitBtn");btn.disabled=true;status("Проверяем токен в Telegram и настраиваем webhook…");
+  $("botLink").style.display="none";
+  try{
+   const data=await api("/api/admin/group-bot/setup",{method:"POST",body:JSON.stringify({botToken:token})});
+   $("botToken").value="";
+   $("botName").textContent="@"+data.username+" готов к работе.";
+   $("openBot").href="https://t.me/"+data.username;
+   $("botLink").style.display="block";
+   status("Подключение завершено. Команды администратора зарегистрированы.");
+   await loadState();
+  }catch(err){
+   const messages={
+    telegram_bot_token_invalid:"Некорректный формат токена.",
+    telegram_bot_token_rejected:"Telegram не принял этот токен. Проверь его в BotFather.",
+    telegram_bot_identity_invalid:"Telegram не вернул данные бота.",
+    telegram_webhook_registration_failed:"Бот сохранён, но Telegram не подтвердил webhook. Повтори настройку тем же токеном."
+   };
+   status(messages[err.message]||("Ошибка подключения: "+err.message),true);
+  }finally{btn.disabled=false}
+ });
+ (async()=>{
+  try{
+   const session=await api("/api/session");
+   if(!session.authenticated){location.href="account.html?next=admin-bot-setup.html";return}
+   if(!session.user?.isAdmin){document.querySelector(".setup").innerHTML="<h1>Доступ запрещён</h1><p>Настройка бота доступна только администратору.</p>";return}
+   await loadState();
+  }catch(e){$("botState").textContent="Нужен вход в аккаунт администратора: "+e.message}
+ })();
+})();
+</script>
+</body></html>
