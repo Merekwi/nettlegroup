@@ -640,6 +640,279 @@ function decryptSupportBotToken(row) {
   decipher.setAuthTag(Buffer.from(row.token_tag,"base64url"));
   return Buffer.concat([decipher.update(Buffer.from(row.token_ciphertext,"base64url")),decipher.final()]).toString("utf8");
 }
+
+function groupAdminBotSecretKey() {
+  const root=process.env.SESSION_SECRET;
+  if(!root||root.length<32)throw new Error("SESSION_SECRET must be at least 32 characters");
+  return crypto.createHash("sha256").update("nettlegroup-admin-bot-v1:"+root).digest();
+}
+function encryptGroupAdminBotToken(token) {
+  const iv=crypto.randomBytes(12);
+  const cipher=crypto.createCipheriv("aes-256-gcm",groupAdminBotSecretKey(),iv);
+  cipher.setAAD(Buffer.from("nettlegroup-admin-bot-v1"));
+  const encrypted=Buffer.concat([cipher.update(String(token),"utf8"),cipher.final()]);
+  return {ciphertext:encrypted.toString("base64url"),iv:iv.toString("base64url"),tag:cipher.getAuthTag().toString("base64url")};
+}
+function decryptGroupAdminBotToken(row) {
+  const decipher=crypto.createDecipheriv("aes-256-gcm",groupAdminBotSecretKey(),Buffer.from(row.token_iv,"base64url"));
+  decipher.setAAD(Buffer.from("nettlegroup-admin-bot-v1"));
+  decipher.setAuthTag(Buffer.from(row.token_tag,"base64url"));
+  return Buffer.concat([decipher.update(Buffer.from(row.token_ciphertext,"base64url")),decipher.final()]).toString("utf8");
+}
+async function loadGroupAdminBotConfig() {
+  const result=await pool.query("SELECT bot_username,token_ciphertext,token_iv,token_tag,webhook_secret_hash,webhook_registered_at FROM public.nettlegroup_admin_bot_config WHERE id=1");
+  if(!result.rowCount)return null;
+  const row=result.rows[0];
+  return {username:row.bot_username,token:decryptGroupAdminBotToken(row),webhookSecretHash:row.webhook_secret_hash,webhookRegisteredAt:row.webhook_registered_at};
+}
+async function groupAdminBotActor(from) {
+  if(!from||!from.id||String(from.username||"").toLowerCase()!=="merekwi")return null;
+  const result=await pool.query(
+    "SELECT id,telegram_id::text AS telegram_id,telegram_username,display_name FROM public.user_profiles "+
+    "WHERE telegram_id=$1 AND is_admin=true AND lower(telegram_username)='merekwi' LIMIT 1",
+    [String(from.id)]
+  );
+  return result.rows[0]||null;
+}
+async function groupAdminBotReviewTopup(actorId,topupId,decision) {
+  if(!Number.isSafeInteger(topupId)||topupId<1||!["approved","rejected"].includes(decision))
+    throw new Error("invalid_topup_action");
+  const client=await pool.connect();
+  let topup=null,balanceAfter=null;
+  try {
+    await client.query("BEGIN");
+    const found=await client.query(
+      "SELECT t.id,t.order_code,t.user_id,t.amount_kopecks,t.status,p.telegram_id::text AS telegram_id "+
+      "FROM public.wallet_topups t JOIN public.user_profiles p ON p.id=t.user_id WHERE t.id=$1 FOR UPDATE OF t",
+      [topupId]
+    );
+    if(!found.rowCount)throw new Error("topup_not_found");
+    topup=found.rows[0];
+    if(topup.status!=="paid_submitted")throw new Error("topup_not_marked_as_paid");
+    if(decision==="approved") {
+      await client.query("INSERT INTO public.wallet_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING",[topup.user_id]);
+      const credited=await client.query(
+        "UPDATE public.wallet_accounts SET balance_kopecks=balance_kopecks+$1,updated_at=now() WHERE user_id=$2 RETURNING balance_kopecks",
+        [topup.amount_kopecks,topup.user_id]
+      );
+      balanceAfter=credited.rows[0].balance_kopecks;
+      await client.query(
+        "INSERT INTO public.wallet_transactions(user_id,amount_kopecks,balance_after_kopecks,transaction_type,reference_type,reference_id,description,created_by) "+
+        "VALUES($1,$2,$3,'topup','wallet_topup',$4,$5,$6)",
+        [topup.user_id,topup.amount_kopecks,balanceAfter,topup.id,"Пополнение баланса по заказу "+topup.order_code,actorId]
+      );
+    }
+    const comment=decision==="approved"?"Подтверждено через Telegram-панель администратора":"Отклонено через Telegram-панель администратора";
+    await client.query(
+      "UPDATE public.wallet_topups SET status=$1,admin_comment=$2,reviewed_by=$3,reviewed_at=now(),updated_at=now() WHERE id=$4",
+      [decision,comment,actorId,topup.id]
+    );
+    await client.query(
+      "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'wallet_topup',$3,$4::jsonb)",
+      [actorId,"wallet_topup_"+decision,String(topup.id),JSON.stringify({orderCode:topup.order_code,amountKopecks:String(topup.amount_kopecks),decision,source:"telegram_admin_bot"})]
+    );
+    await client.query("COMMIT");
+  } catch(error) {
+    try{await client.query("ROLLBACK")}catch(_){}
+    throw error;
+  } finally {client.release();}
+  if(topup.telegram_id) {
+    const message=decision==="approved"
+      ?"✅ Пополнение баланса подтверждено. Заказ: "+topup.order_code+". Зачислено: "+formatRubFromKopecks(topup.amount_kopecks)+". Новый баланс: "+formatRubFromKopecks(balanceAfter)+"."
+      :"Пополнение по заказу "+topup.order_code+" отклонено администратором. Напиши в поддержку, если считаешь это ошибкой.";
+    await sendAccountTelegram(topup.telegram_id,message);
+  }
+  return {topupId:topup.id,orderCode:topup.order_code,amountKopecks:topup.amount_kopecks,balanceAfter};
+}
+async function groupAdminBotSummary() {
+  const result=await pool.query(
+    "SELECT "+
+    "(SELECT count(*)::int FROM public.user_profiles) AS users, "+
+    "(SELECT COALESCE(sum(balance_kopecks),0)::bigint FROM public.wallet_accounts) AS wallet_kopecks, "+
+    "(SELECT count(*)::int FROM public.wallet_topups WHERE status='paid_submitted') AS topups_to_review, "+
+    "(SELECT count(*)::int FROM public.wallet_topups WHERE status='pending') AS topups_awaiting_payment, "+
+    "(SELECT count(*)::int FROM public.service_grants g JOIN public.service_catalog s ON s.id=g.service_id WHERE g.status='active' AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()) AND s.slug<>'prohod') AS active_grants, "+
+    "(SELECT count(*)::int FROM public.wallet_transactions WHERE transaction_type='purchase' AND amount_kopecks<0 AND created_at>=date_trunc('day',now())) AS purchases_today"
+  );
+  return result.rows[0];
+}
+async function processNettleGroupAdminBotUpdate(update,config) {
+  const callback=update&&update.callback_query;
+  const message=update&&update.message;
+  const from=callback?.from||message?.from;
+  const actor=await groupAdminBotActor(from);
+  if(!actor) {
+    if(callback?.id&&!String(callback.id).startsWith("cmd_"))try{await supportBotRequest(config.token,"answerCallbackQuery",{callback_query_id:callback.id,text:"Доступ запрещён",show_alert:true})}catch(_){}
+    return;
+  }
+  const chatId=String(callback?.message?.chat?.id||message?.chat?.id||"");
+  if(callback) {
+    const data=String(callback.data||"");
+    try {
+      let notice="Готово.";
+      if(data==="ng:summary") {
+        const s=await groupAdminBotSummary();
+        const body="📊 Сводка Nettle Group\n\nПользователи: "+s.users+"\nБаланс всех аккаунтов: "+formatRubFromKopecks(s.wallet_kopecks)+"\nПополнения на проверке: "+s.topups_to_review+"\nОжидают перевода: "+s.topups_awaiting_payment+"\nАктивные доступы: "+s.active_grants+"\nПокупок сегодня: "+s.purchases_today;
+        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:body,reply_markup:{inline_keyboard:[[{text:"↻ Обновить",callback_data:"ng:summary"},{text:"Пополнения",callback_data:"ng:topups"}],[{text:"Доступы",callback_data:"ng:grants"},{text:"Услуги",callback_data:"ng:services"}]]}});
+      } else if(data==="ng:topups") {
+        const items=await pool.query(
+          "SELECT t.id,t.order_code,t.amount_kopecks,u.telegram_username,u.display_name FROM public.wallet_topups t JOIN public.user_profiles u ON u.id=t.user_id WHERE t.status='paid_submitted' ORDER BY t.created_at ASC LIMIT 10"
+        );
+        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:items.rowCount?"💳 Пополнения, ожидающие проверки: "+items.rowCount:"✅ Нет пополнений, ожидающих проверки."});
+        for(const t of items.rows) {
+          await supportBotSend(config.token,chatId,
+            "Заказ "+t.order_code+" · #"+t.id+"\nПользователь: "+(t.telegram_username?"@"+t.telegram_username:(t.display_name||"без имени"))+"\nСумма: "+formatRubFromKopecks(t.amount_kopecks),
+            {inline_keyboard:[[{text:"Зачислить",callback_data:"ng:topup:approve:"+t.id},{text:"Отклонить",callback_data:"ng:topup:reject:"+t.id}]]}
+          );
+        }
+      } else if(data==="ng:grants") {
+        const items=await pool.query(
+          "SELECT g.id,g.expires_at,u.telegram_username,s.title FROM public.service_grants g JOIN public.user_profiles u ON u.id=g.user_id LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE g.status='active' AND (s.slug IS NULL OR s.slug<>'prohod') ORDER BY g.created_at DESC LIMIT 10"
+        );
+        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:items.rowCount?"🎟 Последние активные доступы: "+items.rowCount:"Активных доступов пока нет."});
+        for(const g of items.rows) {
+          await supportBotSend(config.token,chatId,
+            "Доступ #"+g.id+" · "+(g.title||"Услуга")+"\nПользователь: "+(g.telegram_username?"@"+g.telegram_username:"—")+"\nДо: "+(g.expires_at?new Date(g.expires_at).toLocaleString("ru-RU"):"без срока"),
+            {inline_keyboard:[[{text:"Отозвать доступ",callback_data:"ng:grant:revoke:"+g.id}]]}
+          );
+        }
+      } else if(data==="ng:services") {
+        const services=await pool.query("SELECT id,title,is_active,price_label FROM public.service_catalog WHERE slug<>'prohod' ORDER BY sort_order,id");
+        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:services.rowCount?"🧰 Услуги Nettle Group:":"Список услуг пуст."});
+        for(const service of services.rows) {
+          await supportBotSend(config.token,chatId,service.title+" · "+service.price_label+"\nСтатус: "+(service.is_active?"активна":"выключена"),
+            {inline_keyboard:[[{text:service.is_active?"Выключить":"Включить",callback_data:"ng:service:toggle:"+service.id}]]});
+        }
+      } else if(data==="ng:cancel") {
+        notice="Отменено.";
+        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:"Действие отменено.",reply_markup:{inline_keyboard:[]}});
+      } else if(data.startsWith("ng:topup:")) {
+        const m=data.match(/^ng:topup:(approve|reject):(\d+)$/);
+        if(!m)throw new Error("invalid_topup_action");
+        const decision=m[1],topupId=Number(m[2]);
+        const result=await groupAdminBotReviewTopup(actor.id,topupId,decision);
+        notice=decision==="approved"?"Зачислено "+formatRubFromKopecks(result.amountKopecks):"Пополнение отклонено";
+        await supportBotRequest(config.token,"editMessageText",{
+          chat_id:chatId,message_id:callback.message.message_id,
+          text:"Заказ "+result.orderCode+" · "+(decision==="approved"?"✅ Зачислено: "+formatRubFromKopecks(result.amountKopecks):"❌ Отклонён"),
+          reply_markup:{inline_keyboard:[]}
+        });
+      } else if(data.startsWith("ng:grant:revoke:")) {
+        const m=data.match(/^ng:grant:revoke:(\d+)$/);
+        if(!m)throw new Error("invalid_grant_id");
+        const grantId=Number(m[1]);
+        const changed=await pool.query(
+          "UPDATE public.service_grants g SET status='revoked' FROM public.service_catalog s WHERE g.id=$1 AND g.service_id=s.id AND s.slug<>'prohod' AND g.status='active' RETURNING g.id,g.user_id",
+          [grantId]
+        );
+        if(!changed.rowCount)throw new Error("grant_not_found_or_not_allowed");
+        await pool.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'admin_bot_grant_revoked','service_grant',$2,$3::jsonb)",[actor.id,String(grantId),JSON.stringify({targetUserId:changed.rows[0].user_id,source:"telegram_admin_bot"})]);
+        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:"Доступ #"+grantId+" отозван.",reply_markup:{inline_keyboard:[]}});
+        notice="Доступ отозван";
+      } else if(data.startsWith("ng:service:toggle:")) {
+        const m=data.match(/^ng:service:toggle:(\d+)$/);
+        if(!m)throw new Error("invalid_service_id");
+        const serviceId=Number(m[1]);
+        const changed=await pool.query("UPDATE public.service_catalog SET is_active=NOT is_active,updated_at=now() WHERE id=$1 AND slug<>'prohod' RETURNING id,title,is_active",[serviceId]);
+        if(!changed.rowCount)throw new Error("service_not_found_or_not_allowed");
+        await pool.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'admin_bot_service_toggled','service_catalog',$2,$3::jsonb)",[actor.id,String(serviceId),JSON.stringify({active:changed.rows[0].is_active,source:"telegram_admin_bot"})]);
+        notice=changed.rows[0].title+(changed.rows[0].is_active?" включена":" выключена");
+        await supportBotRequest(config.token,"editMessageText",{chat_id:chatId,message_id:callback.message.message_id,text:"Услуга «"+changed.rows[0].title+"»: "+(changed.rows[0].is_active?"активна":"выключена")});
+      } else {
+        notice="Неизвестная команда";
+      }
+      if(callback.id&&!String(callback.id).startsWith("cmd_"))await supportBotRequest(config.token,"answerCallbackQuery",{callback_query_id:callback.id,text:notice});
+    } catch(error) {
+      if(callback.id&&!String(callback.id).startsWith("cmd_"))await supportBotRequest(config.token,"answerCallbackQuery",{callback_query_id:callback.id,text:error.message==="topup_not_marked_as_paid"?"Пополнение ещё не отмечено как оплаченное":error.message==="topup_not_found"?"Заявка не найдена":"Не удалось выполнить действие",show_alert:true});
+    }
+    return;
+  }
+  if(!message||!message.chat||message.chat.type!=="private"||!message.text)return;
+  const text=String(message.text).trim().slice(0,1000);
+  const command=text.split(/\s+/)[0].split("@")[0].toLowerCase();
+  const keyboard={inline_keyboard:[
+    [{text:"📊 Сводка",callback_data:"ng:summary"},{text:"💳 Пополнения",callback_data:"ng:topups"}],
+    [{text:"🎟 Доступы",callback_data:"ng:grants"},{text:"🧰 Услуги",callback_data:"ng:services"}]
+  ]};
+  if(command==="/start"||command==="/admin"||command==="/help") {
+    await supportBotSend(config.token,chatId,"🔐 Nettle Group · панель администратора\n\nУправляй пополнениями, доступами и услугами. Бот отвечает только подтверждённому администратору @merekwi.\n\nКоманды:\n/summary — сводка\n/topups — пополнения на проверке\n/users @username — поиск аккаунта\n/grants — последние доступы\n/grant @username slug дни — выдать доступ\n/revoke ID — запросить отзыв доступа\n/services — управление услугами",keyboard);
+    return;
+  }
+  if(command==="/summary") {
+    const s=await groupAdminBotSummary();
+    await supportBotSend(config.token,chatId,"📊 Сводка Nettle Group\n\nПользователи: "+s.users+"\nБаланс пользователей: "+formatRubFromKopecks(s.wallet_kopecks)+"\nПополнения на проверке: "+s.topups_to_review+"\nОжидают перевода: "+s.topups_awaiting_payment+"\nАктивные доступы: "+s.active_grants+"\nПокупок сегодня: "+s.purchases_today,keyboard);
+    return;
+  }
+  if(command==="/topups") {
+    await processNettleGroupAdminBotUpdate({callback_query:{id:"cmd_"+Date.now(),from,message,data:"ng:topups"}},config);
+    return;
+  }
+  if(command==="/grants") {
+    await processNettleGroupAdminBotUpdate({callback_query:{id:"cmd_"+Date.now(),from,message,data:"ng:grants"}},config);
+    return;
+  }
+  if(command==="/services") {
+    await processNettleGroupAdminBotUpdate({callback_query:{id:"cmd_"+Date.now(),from,message,data:"ng:services"}},config);
+    return;
+  }
+  if(command==="/users"||command==="/user") {
+    const term=text.replace(/^\/\w+(?:@\w+)?\s*/,"").trim().replace(/^@/,"");
+    if(!term){await supportBotSend(config.token,chatId,"Использование: /users @username или /user @username");return;}
+    const pattern="%"+term.replace(/[%_]/g,"\\async function loadSupportBotConfig() {")+"%";
+    const found=await pool.query(
+      "SELECT u.id,u.telegram_id::text,u.telegram_username,u.display_name,u.is_admin,COALESCE(w.balance_kopecks,0) AS balance_kopecks "+
+      "FROM public.user_profiles u LEFT JOIN public.wallet_accounts w ON w.user_id=u.id "+
+      "WHERE lower(COALESCE(u.telegram_username,'')) LIKE lower($1) OR u.telegram_id::text=$2 OR COALESCE(u.display_name,'') ILIKE $1 "+
+      "ORDER BY u.id DESC LIMIT 10",
+      [pattern,term]
+    );
+    if(!found.rowCount){await supportBotSend(config.token,chatId,"Пользователи не найдены.");return;}
+    for(const user of found.rows) {
+      const grants=await pool.query("SELECT s.title,g.expires_at FROM public.service_grants g LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE g.user_id=$1 AND g.status='active' ORDER BY g.created_at DESC LIMIT 3",[user.id]);
+      await supportBotSend(config.token,chatId,
+        (user.display_name||"Аккаунт")+" · "+(user.telegram_username?"@"+user.telegram_username:"без Telegram username")+"\nID: "+user.id+" · TG: "+(user.telegram_id||"—")+"\nБаланс: "+formatRubFromKopecks(user.balance_kopecks)+"\nАдминистратор: "+(user.is_admin?"да":"нет")+"\nДоступы: "+(grants.rows.map(g=>g.title+" до "+(g.expires_at?new Date(g.expires_at).toLocaleDateString("ru-RU"):"без срока")).join("; ")||"нет")
+      );
+    }
+    return;
+  }
+  if(command==="/grant") {
+    const parts=text.split(/\s+/);
+    const username=String(parts[1]||"").replace(/^@/,"").toLowerCase();
+    const slug=String(parts[2]||"");
+    const days=Number(parts[3]);
+    if(!/^[A-Za-z0-9_]{3,32}$/.test(username)||!/^[a-z0-9-]{2,80}$/.test(slug)||!Number.isInteger(days)||days<1||days>36500) {
+      await supportBotSend(config.token,chatId,"Использование: /grant @username slug дни\nНапример: /grant @player palitra-pass 30");return;
+    }
+    const client=await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const target=await client.query("SELECT id FROM public.user_profiles WHERE lower(telegram_username)=lower($1) LIMIT 1",[username]);
+      if(!target.rowCount)throw new Error("user_not_found");
+      const service=await client.query("SELECT id,title FROM public.service_catalog WHERE slug=$1 AND slug<>'prohod'",[slug]);
+      if(!service.rowCount)throw new Error("service_not_found");
+      const grant=await client.query(
+        "INSERT INTO public.service_grants(user_id,service_id,granted_by,starts_at,expires_at,status,note) VALUES($1,$2,$3,now(),now()+($4::int*interval '1 day'),'active',$5) RETURNING id,expires_at",
+        [target.rows[0].id,service.rows[0].id,actor.id,days,"Выдано через Telegram-панель администратора"]
+      );
+      await client.query("INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'admin_bot_grant_created','service_grant',$2,$3::jsonb)",[actor.id,String(grant.rows[0].id),JSON.stringify({targetUserId:target.rows[0].id,serviceId:service.rows[0].id,days,source:"telegram_admin_bot"})]);
+      await client.query("COMMIT");
+      await supportBotSend(config.token,chatId,"✅ Доступ выдан.\nПользователь: @"+username+"\nУслуга: "+service.rows[0].title+"\nСрок: "+days+" дней\nID доступа: "+grant.rows[0].id);
+    } catch(error) {
+      try{await client.query("ROLLBACK")}catch(_){}
+      await supportBotSend(config.token,chatId,error.message==="user_not_found"?"Сначала пользователь должен войти в личный кабинет.":error.message==="service_not_found"?"Услуга не найдена. Проверь slug.":"Не удалось выдать доступ.");
+    } finally {client.release();}
+    return;
+  }
+  if(command==="/revoke") {
+    const grantId=Number(text.split(/\s+/)[1]);
+    if(!Number.isSafeInteger(grantId)||grantId<1){await supportBotSend(config.token,chatId,"Использование: /revoke ID");return;}
+    const grant=await pool.query("SELECT g.id,u.telegram_username,s.title FROM public.service_grants g JOIN public.user_profiles u ON u.id=g.user_id LEFT JOIN public.service_catalog s ON s.id=g.service_id WHERE g.id=$1 AND g.status='active' AND (s.slug IS NULL OR s.slug<>'prohod')",[grantId]);
+    if(!grant.rowCount){await supportBotSend(config.token,chatId,"Доступ не найден или его нельзя отозвать через эту панель.");return;}
+    await supportBotSend(config.token,chatId,"Подтверди отзыв доступа #"+grantId+" ("+(grant.rows[0].title||"услуга")+", "+(grant.rows[0].telegram_username?"@"+grant.rows[0].telegram_username:"пользователь") +"). Возврат средств автоматически не выполняется.",{inline_keyboard:[[{text:"Подтвердить отзыв",callback_data:"ng:grant:revoke:"+grantId},{text:"Отмена",callback_data:"ng:cancel"}]]});
+    return;
+  }
+  await supportBotSend(config.token,chatId,"Неизвестная команда. Нажми /help.",keyboard);
+}
 async function loadSupportBotConfig() {
   const result=await pool.query("SELECT bot_username,token_ciphertext,token_iv,token_tag,webhook_secret_hash,webhook_registered_at FROM public.vpn_support_bot_config WHERE id=1");
   if(!result.rowCount)return null;
