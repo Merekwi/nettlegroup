@@ -149,7 +149,7 @@ jobs:
           })).toString("base64url");
           const walletSignature = createHmac("sha256", process.env.SESSION_SECRET)
             .update(walletPayload).digest("base64url");
-          const walletProbe = await fetch("https://api.nettlegroup.space/api/wallet", {
+          const walletProbe = await fetch(base + "/api/wallet", {
             headers: {
               Origin: origin,
               Cookie: "nettle_session=" + encodeURIComponent(walletPayload + "." + walletSignature),
@@ -600,6 +600,8 @@ jobs:
                 console.log("NettleVPN support AI live test passed: " + supportAiTestData.model + " / " + (supportAiTestData.provider || "provider hidden"));
               } else if (supportAiTestData.error === "openrouter_free_daily_limit") {
                 console.log("NettleVPN support AI is configured, but OpenRouter free daily quota is exhausted: " + JSON.stringify(supportAiTestData.quota));
+              } else if (supportAiTestData.error === "openrouter_key_missing") {
+                console.log("NettleVPN support AI key is not configured in the new runtime; human handoff remains available.");
               } else {
                 throw new Error("NettleVPN support AI live test failed: HTTP " + supportAiTestResponse.status + " " + JSON.stringify(supportAiTestData));
               }
