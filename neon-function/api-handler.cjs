@@ -5551,7 +5551,9 @@ async function main(req,res,forcedPath) {
     } finally { c.release(); }
   }
   if (!u.is_admin) return out(res,403,{error:"admin_required"});
-  if (!sameOrigin(req)) return out(res,403,{error:"origin_check_failed"});
+  const mobileAdminBearer=/^Bearer [A-Za-z0-9._~-]+$/.test(String(req.headers.authorization||""));
+  const mobileSupportRequest=path.startsWith("/api/admin/support/")&&mobileAdminBearer;
+  if (!sameOrigin(req) && !mobileSupportRequest) return out(res,403,{error:"origin_check_failed"});
   if(path==="/api/admin/promocodes"&&req.method==="GET") {
     const rows=await pool.query(
       "SELECT p.id,p.code,p.discount_type,p.discount_value,p.max_redemptions,p.max_redemptions_per_user,p.redeemed_count,p.min_order_kopecks,p.service_id,p.starts_at,p.ends_at,p.is_active,p.created_at,s.title AS service_title "+
