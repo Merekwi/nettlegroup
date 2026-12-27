@@ -38,8 +38,20 @@ function isNettleGroupOrigin(origin) {
     return url.protocol==="https:" && (host==="nettlegroup.space" || host.endsWith(".nettlegroup.space") || host==="merekwi.github.io");
   } catch (_) { return false; }
 }
+function headersOf(req) {
+  const headers=req && headersOf(req);
+  if (!headers || typeof headers !== "object") return Object.create(null);
+  if (typeof headers.get === "function") {
+    return new Proxy(Object.create(null), {
+      get(_target,key) {
+        return typeof key === "string" ? (headers.get(key.toLowerCase()) || undefined) : undefined;
+      }
+    });
+  }
+  return headers;
+}
 function setCors(req, res) {
-  const origin = req.headers.origin;
+  const origin = headersOf(req).origin;
   const allowed = [process.env.SITE_ORIGIN, GAME_ORIGIN, VPN_ORIGIN, PAGES_ORIGIN].filter(Boolean);
   if (origin && (allowed.includes(origin) || isNettleGroupOrigin(origin))) {
     res.setHeader("Access-Control-Allow-Origin", origin);
@@ -50,8 +62,8 @@ function setCors(req, res) {
   }
 }
 function sameOrigin(req) {
-  return ([process.env.SITE_ORIGIN, VPN_ORIGIN, PAGES_ORIGIN].filter(Boolean).includes(req.headers.origin) || isNettleGroupOrigin(req.headers.origin)) &&
-    String(req.headers.origin||"").startsWith("https://");
+  return ([process.env.SITE_ORIGIN, VPN_ORIGIN, PAGES_ORIGIN].filter(Boolean).includes(headersOf(req).origin) || isNettleGroupOrigin(headersOf(req).origin)) &&
+    String(headersOf(req).origin||"").startsWith("https://");
 }
 function readBody(req) {
   if (req.body && typeof req.body === "object") return Promise.resolve(req.body);
@@ -109,7 +121,7 @@ function verifyTelegramMiniApp(initData, botToken = process.env.TELEGRAM_BOT_TOK
 
 const GOOGLE_STATE_COOKIE = "nettle_google_state";
 function cookieValue(req,name) {
-  const item=(req.headers.cookie||"").split(";").map(v=>v.trim()).find(v=>v.startsWith(name+"="));
+  const item=(headersOf(req).cookie||"").split(";").map(v=>v.trim()).find(v=>v.startsWith(name+"="));
   if(!item)return "";
   try{return decodeURIComponent(item.slice(name.length+1))}catch(_){return ""}
 }
@@ -332,8 +344,8 @@ function redirectAccount(res,query) {
 function siteNavigationAllowed(req) {
   const allowed=[process.env.SITE_ORIGIN,VPN_ORIGIN,PAGES_ORIGIN].filter(Boolean);
   if(!allowed.length)return false;
-  if(req.headers.origin)return allowed.includes(req.headers.origin);
-  const ref=req.headers.referer||req.headers.referrer;
+  if(headersOf(req).origin)return allowed.includes(headersOf(req).origin);
+  const ref=headersOf(req).referer||headersOf(req).referrer;
   if(!ref)return true;
   try{return allowed.includes(new URL(ref).origin)}catch(_){return false}
 }
@@ -542,12 +554,12 @@ function issueEroAppSession(payload) {
 }
 function session(req) {
   if (!process.env.SESSION_SECRET) return null;
-  const authorization = String(req.headers.authorization || "");
+  const authorization = String(headersOf(req).authorization || "");
   const isBearer = /^Bearer\s+/i.test(authorization);
   let token = "";
   if (isBearer) token = authorization.replace(/^Bearer\s+/i, "").trim();
   else {
-    const raw = (req.headers.cookie || "").split(";").map(v=>v.trim()).find(v=>v.startsWith(COOKIE+"="));
+    const raw = (headersOf(req).cookie || "").split(";").map(v=>v.trim()).find(v=>v.startsWith(COOKIE+"="));
     if (!raw) return null;
     try { token = decodeURIComponent(raw.slice(COOKIE.length+1)); } catch (_) { return null; }
   }
@@ -584,7 +596,7 @@ function txt(v,n) { return typeof v === "string" ? v.trim().slice(0,n) : ""; }
 
 const WALLET_TOPUP_SETTING_KEY = "wallet_topup";
 function isNettleGroupOrigin(req) {
-  return [process.env.SITE_ORIGIN, PAGES_ORIGIN].filter(Boolean).includes(req.headers.origin);
+  return [process.env.SITE_ORIGIN, PAGES_ORIGIN].filter(Boolean).includes(headersOf(req).origin);
 }
 async function loadWalletTopupSettings() {
   const result = await pool.query(
@@ -1301,10 +1313,10 @@ function supportProjectLabel(slug) {
 function resolveSupportProject(req, requested) {
   // A central support page can be opened from another project (?project=palitra).
   // Explicit project IDs are therefore preferred; origin detection is the fallback.
-  const explicit=txt(requested || req.headers["x-nettle-project"],40).toLowerCase();
+  const explicit=txt(requested || headersOf(req)["x-nettle-project"],40).toLowerCase();
   if(/^[a-z0-9][a-z0-9-]{1,39}$/.test(explicit)) return explicit;
   let host="";
-  try { host=new URL(String(req.headers.origin||"")).hostname.toLowerCase(); } catch (_) {}
+  try { host=new URL(String(headersOf(req).origin||"")).hostname.toLowerCase(); } catch (_) {}
   if(host==="vpn.nettlegroup.space" || host.endsWith(".vpn.nettlegroup.space")) return "nettlevpn";
   if(host==="palitra.nettlegroup.space" || host.endsWith(".palitra.nettlegroup.space")) return "palitra";
   if(host==="springvision.nettlegroup.space" || host.endsWith(".springvision.nettlegroup.space")) return "springvision";
@@ -2649,14 +2661,12 @@ async function runCalendarClockTick(delivery) {
 }
 
 async function main(req,res,forcedPath) {
-  // Neon may invoke the function without a Node-style headers object on internal calls.
-  // Normalize it once so CORS and authentication checks can safely inspect headers.
-  if (!req.headers || typeof req.headers !== "object") req.headers = Object.create(null);
+  // Header access is normalized by headersOf(req), including Neon internal invocations.
   const path = forcedPath || (new URL(req.url,"https://localhost").pathname.replace(/\/+$/,"") || "/");
   setCors(req,res);
   if (req.method === "OPTIONS") {
     const origins = path.startsWith("/api/presidential/") ? [process.env.SITE_ORIGIN, GAME_ORIGIN] : [process.env.SITE_ORIGIN, VPN_ORIGIN, PAGES_ORIGIN];
-    if (!req.headers.origin || !origins.includes(req.headers.origin)) return out(res,403,{error:"origin_check_failed"});
+    if (!headersOf(req).origin || !origins.includes(headersOf(req).origin)) return out(res,403,{error:"origin_check_failed"});
     res.statusCode=204; res.setHeader("Allow","GET, POST, PATCH, OPTIONS"); return res.end();
   }
 
@@ -2668,9 +2678,9 @@ async function main(req,res,forcedPath) {
       (req.method === "GET" || req.method === "POST")) {
     const expectedKey = String(process.env.MINECRAFT_API_KEY || "");
     if (!expectedKey) return out(res,503,{error:"minecraft_api_not_configured"});
-    const authorization = String(req.headers.authorization || "");
+    const authorization = String(headersOf(req).authorization || "");
     const bearer = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
-    const suppliedKey = bearer || String(req.headers["x-nettle-api-key"] || req.headers["x-api-key"] || "");
+    const suppliedKey = bearer || String(headersOf(req)["x-nettle-api-key"] || headersOf(req)["x-api-key"] || "");
     const expectedBuffer = Buffer.from(expectedKey, "utf8");
     const suppliedBuffer = Buffer.from(suppliedKey, "utf8");
     if (!suppliedKey || expectedBuffer.length !== suppliedBuffer.length ||
@@ -2706,7 +2716,7 @@ async function main(req,res,forcedPath) {
 
   if (path === "/internal/game-clock-tick" && req.method === "POST") {
     const delivery=await readBody(req);
-    const invocationId=String(req.headers["x-neon-trigger-invocation-id"]||"");
+    const invocationId=String(headersOf(req)["x-neon-trigger-invocation-id"]||"");
     if(!invocationId||invocationId!==String(delivery?.invocation_id||"")||
        delivery?.version!==1||delivery?.trigger?.type!=="schedule"||
        delivery?.trigger?.name!=="presidential-calendar-clock-every-minute"){
@@ -2718,7 +2728,7 @@ async function main(req,res,forcedPath) {
 
   if (path === "/internal/war-ai-tick" && req.method === "POST") {
     const delivery = await readBody(req);
-    const invocationId = String(req.headers["x-neon-trigger-invocation-id"] || "");
+    const invocationId = String(headersOf(req)["x-neon-trigger-invocation-id"] || "");
     if (!invocationId || invocationId !== String(delivery?.invocation_id || "") ||
         delivery?.version !== 1 || delivery?.trigger?.type !== "schedule" ||
         delivery?.trigger?.name !== "presidential-war-ai-calendar-cycle") {
@@ -2735,7 +2745,7 @@ async function main(req,res,forcedPath) {
     if (!presidentialPool) return out(res,503,{error:"presidential_database_not_configured"});
     const loginRoute = path === "/api/presidential/auth/telegram";
     const expectedOrigin = loginRoute ? process.env.SITE_ORIGIN : GAME_ORIGIN;
-    if (!expectedOrigin || req.headers.origin !== expectedOrigin) return out(res,403,{error:"origin_check_failed"});
+    if (!expectedOrigin || headersOf(req).origin !== expectedOrigin) return out(res,403,{error:"origin_check_failed"});
 
     if (path === "/api/presidential/health" && req.method === "GET") {
       const dbCheck=await presidentialPool.query("SELECT count(*)::int AS country_count FROM countries");
@@ -2838,7 +2848,7 @@ async function main(req,res,forcedPath) {
       }
     }
 
-    const bearerMatch = /^Bearer ([a-f0-9]{64})$/i.exec(String(req.headers.authorization || ""));
+    const bearerMatch = /^Bearer ([a-f0-9]{64})$/i.exec(String(headersOf(req).authorization || ""));
     const bearer = bearerMatch ? bearerMatch[1] : null;
     const gameUser = bearer ? (await presidentialPool.query(
       "SELECT u.id,u.telegram_id::text,u.telegram_username,u.first_name,CASE WHEN u.nettle_user_id IS NOT NULL THEN 'ng:'||u.nettle_user_id::text ELSE u.telegram_id::text END AS owner_key FROM game_sessions s JOIN game_users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()",
@@ -3828,14 +3838,14 @@ async function main(req,res,forcedPath) {
     res.statusCode=200;res.end(html);return;
   }
   if (path === "/api/auth/google/setup/check" && req.method === "POST") {
-    if(!(sameOrigin(req)||req.headers.origin==="https://api.nettlegroup.space"))return out(res,403,{error:"origin_check_failed"});
+    if(!(sameOrigin(req)||headersOf(req).origin==="https://api.nettlegroup.space"))return out(res,403,{error:"origin_check_failed"});
     const d=await readBody(req),token=txt(d.token,128);
     if(!/^[a-f0-9]{64}$/i.test(token))return out(res,200,{valid:false});
     const r=await pool.query("SELECT 1 FROM public.google_oauth_setup_tokens WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now() LIMIT 1",[crypto.createHash("md5").update(token).digest("hex")]);
     return out(res,200,{valid:!!r.rowCount});
   }
   if (path === "/api/auth/google/setup" && req.method === "POST") {
-    if(!(sameOrigin(req)||req.headers.origin==="https://api.nettlegroup.space"))return out(res,403,{error:"origin_check_failed"});
+    if(!(sameOrigin(req)||headersOf(req).origin==="https://api.nettlegroup.space"))return out(res,403,{error:"origin_check_failed"});
     const d=await readBody(req),token=txt(d.token,128),clientId=txt(d.clientId,256),clientSecret=txt(d.clientSecret,512);
     if(!/^[a-f0-9]{64}$/i.test(token))return out(res,401,{error:"setup_link_invalid_or_expired"});
     if(!/^\S{20,256}\.apps\.googleusercontent\.com$/.test(clientId)||clientSecret.length<8||clientSecret.length>512)
@@ -4318,7 +4328,7 @@ async function main(req,res,forcedPath) {
   if (happSubscriptionMatch) {
     if (req.method!=="GET") return out(res,405,{error:"method_not_allowed"});
     const grantId=verifySubscriptionToken(happSubscriptionMatch[1]);
-    const hwid=String(req.headers["x-hwid"]||"").trim();
+    const hwid=String(headersOf(req)["x-hwid"]||"").trim();
     const sendSubscriptionText=(status,body,extraHeaders={})=>{
       res.statusCode=status;
       res.setHeader("Content-Type","text/plain; charset=utf-8");
@@ -4358,10 +4368,10 @@ async function main(req,res,forcedPath) {
           "x-hwid-device-revoked":"true"
         });
       }
-      const deviceModel=txt(req.headers["x-device-model"]||"",160);
-      const deviceOs=txt(req.headers["x-device-os"]||"",60);
-      const osVersion=txt(req.headers["x-ver-os"]||"",60);
-      const userAgent=txt(req.headers["user-agent"]||"",240);
+      const deviceModel=txt(headersOf(req)["x-device-model"]||"",160);
+      const deviceOs=txt(headersOf(req)["x-device-os"]||"",60);
+      const osVersion=txt(headersOf(req)["x-ver-os"]||"",60);
+      const userAgent=txt(headersOf(req)["user-agent"]||"",240);
       if(existing.rowCount) {
         await c.query(
           "UPDATE public.vpn_subscription_devices SET device_model=COALESCE(NULLIF($3,''),device_model),device_os=COALESCE(NULLIF($4,''),device_os),os_version=COALESCE(NULLIF($5,''),os_version),user_agent=COALESCE(NULLIF($6,''),user_agent),last_seen_at=now() WHERE id=$1 AND service_grant_id=$2",
@@ -4502,7 +4512,7 @@ async function main(req,res,forcedPath) {
   }
   if (path === "/api/telegram/support/webhook" && req.method === "POST") {
     const config=await loadSupportBotConfig();
-    const supplied=String(req.headers["x-telegram-bot-api-secret-token"]||"");
+    const supplied=String(headersOf(req)["x-telegram-bot-api-secret-token"]||"");
     const suppliedHash=crypto.createHash("sha256").update(supplied).digest("hex");
     if(!config||!supplied||!validHex(suppliedHash,config.webhookSecretHash))return out(res,403,{error:"telegram_webhook_forbidden"});
     await processSupportTelegramUpdate(await readBody(req),config);
@@ -4510,7 +4520,7 @@ async function main(req,res,forcedPath) {
   }
   if (path === "/api/telegram/admin/webhook" && req.method === "POST") {
     const config=await loadGroupAdminBotConfig();
-    const supplied=String(req.headers["x-telegram-bot-api-secret-token"]||"");
+    const supplied=String(headersOf(req)["x-telegram-bot-api-secret-token"]||"");
     const suppliedHash=crypto.createHash("sha256").update(supplied).digest("hex");
     if(!config||!supplied||!validHex(suppliedHash,config.webhookSecretHash))
       return out(res,403,{error:"telegram_admin_webhook_forbidden"});
@@ -4542,7 +4552,7 @@ async function main(req,res,forcedPath) {
     return out(res,200,{ok:true});
   }
   if (path === "/api/services" && req.method === "GET") {
-    const r=req.headers.origin===VPN_ORIGIN
+    const r=headersOf(req).origin===VPN_ORIGIN
       ? await pool.query("SELECT id,slug,title,description,price_label,price_kopecks,duration_days FROM public.service_catalog WHERE is_active=true AND slug='prohod' ORDER BY sort_order,id")
       : await pool.query("SELECT id,slug,title,description,price_label,price_kopecks,duration_days FROM public.service_catalog WHERE is_active=true AND slug<>'prohod' ORDER BY sort_order,id");
     return out(res,200,{services:r.rows});
@@ -5060,7 +5070,7 @@ async function main(req,res,forcedPath) {
       pool.query("SELECT id,amount_kopecks,balance_after_kopecks,transaction_type,description,created_at FROM public.wallet_transactions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 20", [u.id])
     ]);
     // Keep the existing NettleVPN contract unchanged; the Nettle Group account gets manual top-up tickets.
-    if (req.headers.origin === VPN_ORIGIN) {
+    if (headersOf(req).origin === VPN_ORIGIN) {
       return out(res, 200, {
         balanceKopecks: account.rows[0]?.balance_kopecks || "0",
         transactions: transactions.rows,
@@ -5310,7 +5320,7 @@ async function main(req,res,forcedPath) {
 
     const agreementVersion="2026-12-10";
     const privacyConsentVersion="2026-12-10";
-    const userAgent=txt(req.headers["user-agent"]||"",500);
+    const userAgent=txt(headersOf(req)["user-agent"]||"",500);
     const c=await pool.connect();
     let transactionStarted=false;
     const createdProviderUsers=[];
@@ -5554,7 +5564,7 @@ async function main(req,res,forcedPath) {
     } finally { c.release(); }
   }
   if (!u.is_admin) return out(res,403,{error:"admin_required"});
-  const mobileAdminBearer=/^Bearer [A-Za-z0-9._~-]+$/.test(String(req.headers.authorization||""));
+  const mobileAdminBearer=/^Bearer [A-Za-z0-9._~-]+$/.test(String(headersOf(req).authorization||""));
   const mobileSupportRequest=path.startsWith("/api/admin/support/")&&mobileAdminBearer;
   if (!sameOrigin(req) && !mobileSupportRequest) return out(res,403,{error:"origin_check_failed"});
   if(path==="/api/admin/promocodes"&&req.method==="GET") {
