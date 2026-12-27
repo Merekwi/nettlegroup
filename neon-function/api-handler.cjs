@@ -2752,6 +2752,22 @@ async function runCalendarClockTick(delivery) {
 async function main(req,res,forcedPath) {
   // Header access is normalized by headersOf(req), including Neon internal invocations.
   const path = forcedPath || (new URL(req.url,"https://localhost").pathname.replace(/\/+$/,"") || "/");
+  const host=String(headersOf(req).host||"").split(":")[0].toLowerCase();
+  if(host==="support.nettlegroup.space"&&(req.method==="GET"||req.method==="HEAD")&&!path.startsWith("/api/")) {
+    if(path==="/"||path==="/index.html"||path==="/support.html") {
+      res.statusCode=200;
+      res.setHeader("Content-Type","text/html; charset=utf-8");
+      res.setHeader("Cache-Control","no-store");
+      res.setHeader("X-Content-Type-Options","nosniff");
+      return res.end(req.method==="HEAD"?"":SUPPORT_PORTAL_HTML);
+    }
+    if(path==="/admin"||path==="/admin.html") {
+      res.statusCode=302;
+      res.setHeader("Location","https://vpn.nettlegroup.space/admin.html");
+      res.setHeader("Cache-Control","no-store");
+      return res.end();
+    }
+  }
   setCors(req,res);
   if (req.method === "OPTIONS") {
     const origins = path.startsWith("/api/presidential/") ? [process.env.SITE_ORIGIN, GAME_ORIGIN] : [process.env.SITE_ORIGIN, VPN_ORIGIN, PAGES_ORIGIN];
