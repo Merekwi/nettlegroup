@@ -59,7 +59,7 @@ NettleVPN продолжает использовать свою первую л
 - `POST /api/admin/support/reply` с `{ "ticketId": 123, "body": "Ответ" }` — ответ пользователю.
 - `POST /api/admin/support/close` с `{ "ticketId": 123 }` — закрытие обращения.
 
-Маршруты требуют административную авторизацию Nettle Verify. Они доступны и мобильному административному токену с аудиторией `nettlevpn-admin`; при запросе из приложения передавай `Authorization: Bearer <accessToken>` и HTTPS Origin одного из доменов NettleGroup, например `https://vpn.nettlegroup.space`.
+Маршруты требуют административную авторизацию Nettle Verify. Они доступны и мобильному административному токену с аудиторией `nettlevpn-admin`: передавай `Authorization: Bearer <accessToken>`. Для мобильных support-запросов браузерный Origin не обязателен, поскольку доступ проверяется подписанным административным токеном; веб-клиенты по-прежнему используют same-origin и cookies.
 
 Элементы очереди включают `project_slug`, `project_label`, `tags`, `assigned_admin_id`, `support_mode` и последние сообщения. Ответ администрации сохраняется в общей переписке и появляется в исходном проекте пользователя.
 
