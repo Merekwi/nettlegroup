@@ -415,7 +415,12 @@
  async function refresh(){
    const data=await api("/api/session");
    if(!data.authenticated){currentUser=null;$("loginPanel").classList.remove("account-hidden");$("dashboard").classList.add("account-hidden");return}
-   currentUser=data.user;$("loginPanel").classList.add("account-hidden");$("dashboard").classList.remove("account-hidden");
+   currentUser=data.user;
+   if(new URLSearchParams(location.search).get("support_return")==="1"){
+     location.replace("https://support.nettlegroup.space/?session=refreshed");
+     return;
+   }
+   $("loginPanel").classList.add("account-hidden");$("dashboard").classList.remove("account-hidden");
    $("welcomeName").textContent=currentUser.displayName||"Личный кабинет";
    const identityMeta=[currentUser.email,currentUser.telegramId?"Telegram ID "+currentUser.telegramId:null,currentUser.isAdmin?"Администратор":null].filter(Boolean);
    $("welcomeMeta").textContent=identityMeta.join(" · ")||"Аккаунт Nettle Group";

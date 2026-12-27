@@ -68,7 +68,7 @@ footer{display:flex;justify-content:space-between;gap:15px;margin-top:24px;color
 <section class="login-card" id="loginCard">
  <div class="login-icon">✦</div><h2>Войди, чтобы написать нам</h2>
  <p>Поддержка использует твой общий аккаунт Nettle Verify. После входа здесь появятся история обращений и защищённый чат.</p>
- <div class="login-actions"><a class="button" href="https://www.nettlegroup.space/account.html" target="_blank" rel="noopener">Открыть Nettle Verify ↗</a><button class="button secondary" type="button" id="checkLogin">Я вошёл · проверить</button></div>
+ <div class="login-actions"><a class="button" href="https://api.nettlegroup.space/api/auth/support/session">Войти через Nettle Verify ↗</a><button class="button secondary" type="button" id="checkLogin">Я вошёл · проверить</button></div>
  <div class="notice" id="loginNotice" role="status"></div>
 </section>
 <section class="workspace hidden" id="workspace">

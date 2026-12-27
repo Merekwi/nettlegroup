@@ -4201,6 +4201,23 @@ async function main(req,res,forcedPath) {
     res.setHeader("Set-Cookie",COOKIE+"=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0"+cookieDomain);
     return out(res,200,{ok:true});
   }
+  if (path === "/api/auth/support/session" && req.method === "GET") {
+    if(!siteNavigationAllowed(req))return out(res,403,{error:"origin_check_failed"});
+    const u=await userFor(req);
+    if(!u)return redirectAccount(res,{support_return:"1"});
+    // Re-issue the current account identity as a shared subdomain cookie.
+    // This also migrates older API-host-only sessions without asking the user to sign in again.
+    const token=issue({
+      uid:String(u.id),
+      ...(u.telegram_id!=null?{tg:String(u.telegram_id)}:{}),
+      exp:Math.floor(Date.now()/1000)+TTL
+    });
+    setAccountSessionCookie(res,token);
+    res.statusCode=302;
+    res.setHeader("Location",SUPPORT_ORIGIN+"/?session=refreshed");
+    res.setHeader("Cache-Control","no-store");
+    return res.end();
+  }
   if (path === "/api/session" && req.method === "GET") {
     const u=await userFor(req);
     return out(res,200,{authenticated:!!u,user:u?{id:u.id,telegramId:u.telegram_id,username:u.telegram_username,displayName:u.display_name,isAdmin:u.is_admin,email:u.email,avatarUrl:u.avatar_url,googleLinked:!!u.google_sub,telegramLinked:!!u.telegram_id}:null});
