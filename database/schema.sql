@@ -414,3 +414,45 @@ CREATE TABLE IF NOT EXISTS public.google_oauth_setup_tokens (
 CREATE INDEX IF NOT EXISTS google_oauth_setup_tokens_expiry_idx
   ON public.google_oauth_setup_tokens (expires_at)
   WHERE used_at IS NULL;
+
+
+-- Unified Nettle Group support inbox.
+-- Projects submit messages to one API; project_slug and tags identify the source.
+CREATE TABLE IF NOT EXISTS public.support_tickets (
+  id BIGSERIAL PRIMARY KEY,
+  ticket_code VARCHAR(40) NOT NULL UNIQUE,
+  user_id BIGINT NOT NULL REFERENCES public.user_profiles(id) ON DELETE CASCADE,
+  project_slug VARCHAR(40) NOT NULL DEFAULT 'nettlevpn',
+  subject VARCHAR(160) NOT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'open'
+    CHECK (status IN ('open','waiting_admin','waiting_user','closed')),
+  support_mode VARCHAR(16) NOT NULL DEFAULT 'human'
+    CHECK (support_mode IN ('ai','human')),
+  tags TEXT[] NOT NULL DEFAULT ARRAY['project:nettlevpn']::text[],
+  assigned_admin_id BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT support_tickets_project_slug_check
+    CHECK (project_slug ~ '^[a-z0-9][a-z0-9-]{1,39}$')
+);
+CREATE INDEX IF NOT EXISTS support_tickets_user_idx
+  ON public.support_tickets(user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS support_tickets_project_status_idx
+  ON public.support_tickets(project_slug, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS support_tickets_admin_idx
+  ON public.support_tickets(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.support_messages (
+  id BIGSERIAL PRIMARY KEY,
+  ticket_id BIGINT NOT NULL REFERENCES public.support_tickets(id) ON DELETE CASCADE,
+  sender_role VARCHAR(16) NOT NULL
+    CHECK (sender_role IN ('user','admin','assistant','system')),
+  sender_user_id BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  source VARCHAR(16) NOT NULL DEFAULT 'web'
+    CHECK (source IN ('web','telegram','mobile','api')),
+  body VARCHAR(4000) NOT NULL
+    CHECK (length(btrim(body)) BETWEEN 1 AND 4000),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS support_messages_ticket_idx
+  ON public.support_messages(ticket_id, created_at, id);
