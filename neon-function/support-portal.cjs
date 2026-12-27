@@ -28,6 +28,9 @@ header{height:66px;display:flex;align-items:center;justify-content:space-between
 .ticket-meta{display:flex;align-items:center;justify-content:space-between;gap:7px}.project-tag{display:inline-flex;align-items:center;max-width:130px;padding:4px 7px;border-radius:999px;background:#edf3ed;color:#47654f;font-size:8px;font-weight:900;letter-spacing:.055em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ticket-status{font-size:8px;font-weight:850;color:#728076;background:#f2f5f2;padding:4px 7px;border-radius:999px;white-space:nowrap}.ticket strong{display:block;margin-top:8px;color:#25382b;font-size:11px;line-height:1.4}.ticket-preview{display:block;margin-top:4px;color:#89958d;font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ticket-date{display:block;margin-top:8px;color:#a0aaa2;font-size:8px}
 .list-foot{margin-top:auto;padding-top:16px;border-top:1px solid #edf1ed;color:#849087;font-size:9px;line-height:1.65}
+.telegram-tools{display:grid;gap:6px;margin:12px 0 15px;padding:12px;border:1px solid #e6ede6;border-radius:13px;background:#f8fbf8}
+.telegram-tools .button{width:100%;padding:9px 12px;font-size:9px}
+.telegram-tools small{color:#87938a;font-size:8px;line-height:1.55}
 .chat-panel{padding:22px;display:flex;flex-direction:column;min-height:650px;overflow:hidden}
 .chat-topline{display:flex;align-items:center;justify-content:space-between;padding-bottom:13px;border-bottom:1px solid #edf1ed;color:#9aa69c;font-size:8px;font-weight:900;letter-spacing:.14em;text-transform:uppercase}
 .online{display:inline-flex;align-items:center;gap:7px;letter-spacing:0;text-transform:none;color:#829086;font-size:9px}.online i{width:6px;height:6px;border-radius:50%;background:#79ad83;box-shadow:0 0 0 3px #edf5ed}
@@ -73,6 +76,7 @@ footer{display:flex;justify-content:space-between;gap:15px;margin-top:24px;color
   <div class="panel-top"><div><span class="panel-kicker">ЛИЧНЫЙ КАБИНЕТ</span><h2>Обращения</h2><p class="panel-desc" id="identity">Загружаем профиль…</p></div><button class="icon-button" id="refresh" type="button" title="Обновить">↻</button></div>
   <button class="button new-button" id="newTicket" type="button">＋ Новое обращение</button>
   <div class="ticket-list" id="ticketList"><div class="empty"><b>Загружаем обращения…</b></div></div>
+  <div class="telegram-tools hidden" id="telegramTools"><button class="button secondary" id="connectTelegram" type="button">Подключить Telegram</button><small id="telegramStatus">Уведомления о сообщениях NettleVPN.</small></div>
   <div class="list-foot">ИИ-помощник отвечает первым. При необходимости специалист подключится к этому же диалогу.</div>
  </aside>
  <section class="panel chat-panel">
@@ -138,6 +142,7 @@ function renderTickets(){
 function showNew(){
  $("newTicketPane").classList.remove("hidden");$("conversationPane").classList.add("hidden");state.selectedId=null;
  $("projectSelect").disabled=false;
+ updateTelegramTools();
 }
 function renderMessages(messages){
  const root=$("messages");root.replaceChildren();
@@ -152,6 +157,7 @@ function renderMessages(messages){
 }
 async function loadMessages(ticket){
  $("newTicketPane").classList.add("hidden");$("conversationPane").classList.remove("hidden");
+ await updateTelegramTools();
  const heading=$("chatHeading");heading.replaceChildren();
  const copy=node("div");copy.append(node("h2","",ticket.subject),node("p","",ticket.ticket_code+" · "+(projects[ticket.project_slug]||ticket.project_slug)));
  const pill=node("span","mode-pill"+(ticket.support_mode==="human"?" human":""));pill.textContent=ticket.support_mode==="human"?(ticket.status==="waiting_admin"?"Ждёт оператора":"Оператор подключён"):"ИИ-помощник";
@@ -172,6 +178,25 @@ async function loadTickets(keep=true){
  else showNew();
 }
 async function selectTicket(id){state.selectedId=id;renderTickets();try{await loadMessages(state.tickets.find(t=>Number(t.id)===id));notice("")}catch(e){notice("Не удалось загрузить переписку: "+e.message,true)}}
+async function updateTelegramTools(){
+ const current=state.selectedId?state.tickets.find(t=>Number(t.id)===Number(state.selectedId))?.project_slug:$("projectSelect").value;
+ const root=$("telegramTools");
+ if(!state.user||current!=="nettlevpn"){root.classList.add("hidden");return}
+ root.classList.remove("hidden");
+ try{
+  const data=await api("/api/support/status");
+  if(data.telegramLinked){
+   $("telegramStatus").textContent="Telegram подключён"+(data.telegramUsername?" · @"+data.telegramUsername:"")+". Уведомления будут приходить в бот.";
+   $("connectTelegram").textContent="Переподключить Telegram";
+  }else if(data.telegramBotUsername){
+   $("telegramStatus").textContent="Подключи Telegram, чтобы получать уведомления о новых ответах.";
+   $("connectTelegram").textContent="Подключить Telegram";
+  }else{
+   $("telegramStatus").textContent="Telegram-бот NettleVPN пока не настроен.";
+   $("connectTelegram").disabled=true;
+  }
+ }catch(_){$("telegramStatus").textContent="Не удалось проверить Telegram-подключение."}
+}
 async function checkSession(){
  $("checkLogin").disabled=true;
  try{
@@ -186,6 +211,13 @@ async function checkSession(){
 $("newTicket").addEventListener("click",()=>{showNew();notice("");$("subject").focus()});
 $("refresh").addEventListener("click",async()=>{try{await loadTickets();notice("Обращения обновлены.")}catch(e){notice("Не удалось обновить обращения: "+e.message,true)}});
 $("checkLogin").addEventListener("click",checkSession);
+$("projectSelect").addEventListener("change",updateTelegramTools);
+$("connectTelegram").addEventListener("click",async()=>{
+ const button=$("connectTelegram");button.disabled=true;button.textContent="Создаём ссылку…";
+ try{const data=await api("/api/support/telegram-link",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});location.href=data.url}
+ catch(e){$("telegramStatus").textContent=e.message==="support_telegram_not_configured"?"Telegram-бот ещё не настроен администратором.":"Не удалось подключить Telegram: "+e.message}
+ finally{button.disabled=false;button.textContent="Подключить Telegram"}
+});
 $("newForm").addEventListener("submit",async e=>{
  e.preventDefault();if(state.sending)return;
  const projectSlug=$("projectSelect").value,subject=$("subject").value.trim(),body=$("firstMessage").value.trim();
