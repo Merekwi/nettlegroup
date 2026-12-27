@@ -58,6 +58,20 @@
 </section>
 <div class="account-panel account-user"><div><div class="account-kicker">ВЫ ВОШЛИ</div><h2 id="welcomeName" style="margin:8px 0 5px">Личный кабинет</h2><div id="welcomeMeta" class="account-muted"></div></div><button id="logoutBtn" class="account-button secondary">Выйти</button></div>
 <section class="account-panel"><h2>Способы входа</h2><p class="account-muted">При желании привяжите оба способа к одному профилю. Это необязательно: Google и Telegram работают независимо.</p><div class="account-actions"><button id="googleLinkBtn" class="account-button secondary" type="button">Привязать Google</button><button id="linkTelegramBtn" class="account-button secondary" type="button">Привязать Telegram</button></div><div id="telegramLinkWidget" class="telegram-slot account-hidden"></div><div id="identityStatus" class="account-status"></div></section>
+<section class="account-panel">
+<div class="account-kicker">PALITRA · MINECRAFT</div>
+<h2>Привязка игрового ника</h2>
+<p class="account-muted">Укажи ник Java Edition, под которым будешь заходить на сервер Palitra. Ник сверяется с профилем Minecraft.</p>
+<form id="minecraftProfileForm">
+<label class="account-field">Minecraft ник
+<input id="minecraftUsername" name="minecraftUsername" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" autocomplete="off" placeholder="Например, Player_01">
+</label>
+<p id="minecraftProfileHint" class="account-muted" aria-live="polite">Проверяем проходку…</p>
+<button id="minecraftProfileSave" class="account-button" type="submit" disabled>Сохранить ник</button>
+</form>
+<p class="account-muted">Самостоятельно менять ник можно раз в 72 часа. Для внеплановой смены напиши <a href="https://t.me/merekwi" target="_blank" rel="noopener">@merekwi</a>: администрация обновит ник прямо в профиле.</p>
+<div id="minecraftProfileStatus" class="account-status" aria-live="polite"></div>
+</section>
 <div class="account-grid">
 <section class="account-panel"><h2>Покупка услуги</h2><form id="orderForm"><label class="account-field">Услуга<select id="serviceSelect" required></select></label><p id="servicePurchaseNote" class="account-muted">Загрузка каталога…</p><button id="servicePurchaseBtn" class="account-button" type="submit" disabled>Купить с баланса</button></form><div id="orderStatus" class="account-status" aria-live="polite"></div></section>
 <section class="account-panel"><h2>Оплата с баланса</h2><p class="account-muted">Стоимость услуги автоматически списывается с баланса Nettle Group после подтверждения покупки.</p><p class="account-muted">Если средств недостаточно, пополни баланс через кнопку «+» в верхнем блоке. Заказ и доступ появятся после успешного списания.</p></section>
@@ -66,6 +80,30 @@
 <section class="account-panel"><h2>История операций</h2><p class="account-muted">Все зачисления, покупки, возвраты и списания с баланса.</p><div id="walletTransactionsList" class="account-list"><p class="account-muted">Загрузка…</p></div></section>
 <section class="account-panel"><h2>Старые заявки</h2><p class="account-muted">Здесь сохранена история заказов, оформленных до перехода на оплату с баланса. Новые покупки отображаются в истории операций.</p><div id="ticketsList" class="account-list"></div></section>
 <section id="adminPanel" class="account-panel account-admin account-hidden"><div class="account-kicker">УПРАВЛЕНИЕ</div><h2 style="margin-top:8px">Панель администратора</h2><p class="account-muted">Решения по платежам, каталог услуг, реквизиты и ручная выдача доступа.</p><p><a class="account-button secondary" href="admin-panel.html">Открыть центр управления ↗</a></p>
+<div class="account-sep"></div>
+<div>
+<h3>Профили Minecraft</h3>
+<p class="account-muted">Администрация может изменить игровой ник напрямую в профиле пользователя. Это изменение не требует ожидания 72 часов.</p>
+<form id="minecraftAdminSearchForm" class="account-grid">
+<label class="account-field">Поиск аккаунта (ID, Telegram, email, ник)
+<input id="minecraftAdminQuery" name="q" maxlength="100" placeholder="Например, @username или ID">
+</label>
+<div><button class="account-button secondary" type="submit">Найти аккаунт</button></div>
+</form>
+<div id="minecraftAdminResults" class="account-list"><p class="account-muted">Введите данные аккаунта для поиска.</p></div>
+<form id="minecraftAdminEditForm" class="account-grid account-hidden">
+<p id="minecraftAdminSelected" class="account-muted"></p>
+<input id="minecraftAdminUserId" type="hidden">
+<label class="account-field">Новый Minecraft ник
+<input id="minecraftAdminUsername" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" autocomplete="off">
+</label>
+<label class="account-field">Причина изменения (для журнала)
+<input id="minecraftAdminReason" required maxlength="1000" placeholder="Например, обращение в поддержку">
+</label>
+<div><button class="account-button" type="submit">Изменить ник в профиле</button></div>
+</form>
+<div id="minecraftAdminStatus" class="account-status" aria-live="polite"></div>
+</div>
 <div class="account-sep"></div>
 <div class="wallet-admin-settings">
   <h3>Реквизиты для пополнения баланса</h3>
@@ -107,7 +145,7 @@
    if(opts.body!==undefined&&opts.body!==null&&!headers["Content-Type"]&&!headers["content-type"])headers["Content-Type"]="application/json";
    const response=await fetch(API_BASE+path,{credentials:"include",...opts,headers});
    let data={};try{data=await response.json()}catch(_){}
-   if(!response.ok)throw new Error(data.error||("HTTP "+response.status));
+   if(!response.ok){const error=new Error(data.error||("HTTP "+response.status));error.details=data;throw error;}
    return data;
  }
  function option(value,label){const o=document.createElement("option");o.value=value;o.textContent=label;return o}
@@ -118,6 +156,58 @@
    if(statusValue)el.appendChild(pill(statusValue));
    if(description){const p=document.createElement("p");p.textContent=description;el.appendChild(p)}
    return el;
+ }
+
+ async function loadMinecraftProfile(){
+   const input=$("minecraftUsername"),button=$("minecraftProfileSave"),hint=$("minecraftProfileHint");
+   if(!input||!button||!hint)return;
+   try{
+     const data=await api("/api/minecraft/profile");
+     input.value=data.username||"";
+     if(!data.hasPass){
+       hint.textContent="Для привязки ника нужна активная проходка Palitra. Купи её в каталоге услуг.";
+       input.disabled=true;button.disabled=true;return;
+     }
+     input.disabled=false;
+     if(!data.username){
+       hint.textContent="Проходка активна. Привяжи свой действующий ник Minecraft.";
+       button.disabled=false;return;
+     }
+     if(data.canChange){
+       hint.textContent="Текущий ник: "+data.username+". Смену можно выполнить сейчас.";
+       button.disabled=false;
+     }else{
+       const date=data.nextChangeAt?new Date(data.nextChangeAt).toLocaleString("ru-RU"):"позже";
+       hint.textContent="Текущий ник: "+data.username+". Следующая самостоятельная смена: "+date+". Внеплановую смену выполняет администрация.";
+       button.disabled=true;
+     }
+   }catch(error){
+     hint.textContent=error.message==="authentication_required"?"Войдите в аккаунт Nettle Group.":"Не удалось загрузить Minecraft-профиль: "+error.message;
+     input.disabled=true;button.disabled=true;
+   }
+ }
+ async function searchMinecraftProfiles(query){
+   const wrap=$("minecraftAdminResults");wrap.replaceChildren();
+   const data=await api("/api/admin/minecraft/profiles?q="+encodeURIComponent(query||""));
+   const users=data.users||[];
+   if(!users.length){wrap.textContent="Аккаунты не найдены.";return}
+   users.forEach(user=>{
+     const el=item((user.display_name||"Аккаунт")+" · ID "+user.id,
+       "Telegram: "+(user.telegram_username?"@"+user.telegram_username:(user.telegram_id||"не привязан"))+
+       (user.email?"\nEmail: "+user.email:"")+
+       "\nMinecraft: "+(user.minecraft_username||"ник не привязан"));
+     const button=document.createElement("button");
+     button.className="account-button secondary";button.type="button";button.textContent="Выбрать";
+     button.addEventListener("click",()=>{
+       $("minecraftAdminUserId").value=String(user.id);
+       $("minecraftAdminSelected").textContent="Выбран аккаунт: "+(user.display_name||"Пользователь")+" · ID "+user.id;
+       $("minecraftAdminUsername").value=user.minecraft_username||"";
+       $("minecraftAdminReason").value="";
+       $("minecraftAdminEditForm").classList.remove("account-hidden");
+       status("minecraftAdminStatus","Укажите новый Minecraft-ник и причину изменения.");
+     });
+     el.appendChild(button);wrap.appendChild(el);
+   });
  }
  async function loadGoogleOAuthConfig(){
    try{
@@ -336,7 +426,7 @@
    $("linkTelegramBtn").disabled=!!currentUser.telegramLinked||adminGoogleProfile;
    $("telegramLinkWidget").classList.add("account-hidden");
    $("adminPanel").classList.toggle("account-hidden",!currentUser.isAdmin);
-   await loadCatalog();await loadTickets();await loadWallet();
+   await loadCatalog();await loadTickets();await loadWallet();await loadMinecraftProfile();
    if(currentUser.isAdmin)await Promise.all([loadGoogleOAuthConfig(),loadAdminWalletTopups(),loadWalletTopupConfig()]);
  }
  window.onTelegramAuth=async function(user){
@@ -456,6 +546,59 @@
      button.disabled=false;
      updateServicePurchaseInfo();
    }
+ });
+
+ $("minecraftProfileForm").addEventListener("submit",async e=>{
+   e.preventDefault();
+   const button=$("minecraftProfileSave"),username=$("minecraftUsername").value.trim();
+   if(button.disabled)return;
+   button.disabled=true;status("minecraftProfileStatus","Проверяем ник Minecraft и сохраняем профиль…");
+   try{
+     const result=await api("/api/minecraft/profile",{method:"POST",body:JSON.stringify({minecraftUsername:username})});
+     status("minecraftProfileStatus",result.unchanged?"Этот ник уже привязан к профилю.":"Ник Minecraft успешно привязан к NettleGroup.");
+     await loadMinecraftProfile();
+   }catch(error){
+     const messages={
+       active_palitra_pass_required:"Для привязки нужна действующая проходка Palitra.",
+       minecraft_username_invalid:"Ник должен содержать 3–16 латинских букв, цифр или подчёркиваний.",
+       minecraft_profile_not_found:"Такой ник не найден в профилях Minecraft. Проверь написание.",
+       minecraft_profile_provider_unavailable:"Сервис проверки Minecraft временно недоступен. Попробуй позже.",
+       nickname_change_cooldown:"Самостоятельная смена доступна раз в 72 часа. Внеплановую смену выполняет администрация.",
+       minecraft_nickname_already_linked:"Этот Minecraft-ник уже привязан к другому аккаунту NettleGroup.",
+       minecraft_account_already_linked:"Этот Minecraft-аккаунт уже привязан к другому аккаунту NettleGroup."
+     };
+     status("minecraftProfileStatus",messages[error.message]||("Не удалось сохранить ник: "+error.message),true);
+     await loadMinecraftProfile();
+   }finally{button.disabled=false;await loadMinecraftProfile()}
+ });
+ $("minecraftAdminSearchForm").addEventListener("submit",async e=>{
+   e.preventDefault();
+   try{await searchMinecraftProfiles($("minecraftAdminQuery").value.trim());status("minecraftAdminStatus","Поиск завершён.");}
+   catch(error){status("minecraftAdminStatus","Не удалось найти аккаунт: "+error.message,true)}
+ });
+ $("minecraftAdminEditForm").addEventListener("submit",async e=>{
+   e.preventDefault();
+   const button=e.currentTarget.querySelector('button[type="submit"]');
+   const userId=Number($("minecraftAdminUserId").value);
+   const minecraftUsername=$("minecraftAdminUsername").value.trim();
+   const reason=$("minecraftAdminReason").value.trim();
+   if(!Number.isSafeInteger(userId)||userId<1)return;
+   button.disabled=true;status("minecraftAdminStatus","Проверяем ник и обновляем профиль…");
+   try{
+     const result=await api("/api/admin/minecraft/profile",{method:"POST",body:JSON.stringify({userId,minecraftUsername,reason})});
+     status("minecraftAdminStatus",result.unchanged?"Этот ник уже указан в профиле.":"Ник пользователя изменён на "+result.username+". Самостоятельная смена снова будет доступна через 72 часа.");
+     await searchMinecraftProfiles($("minecraftAdminQuery").value.trim());
+     await loadMinecraftProfile();
+   }catch(error){
+     const messages={
+       minecraft_admin_profile_fields_invalid:"Укажите аккаунт, корректный ник и причину изменения.",
+       minecraft_profile_not_found:"Такой ник не найден в профилях Minecraft.",
+       minecraft_profile_provider_unavailable:"Сервис проверки Minecraft временно недоступен.",
+       minecraft_nickname_already_linked:"Этот ник уже используется другим профилем NettleGroup.",
+       minecraft_account_already_linked:"Этот Minecraft-аккаунт уже привязан к другому профилю."
+     };
+     status("minecraftAdminStatus",messages[error.message]||("Не удалось изменить профиль: "+error.message),true);
+   }finally{button.disabled=false}
  });
  $("serviceForm").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget;const btn=form.querySelector('button[type="submit"]');if(btn.disabled)return;const f=new FormData(form);btn.disabled=true;try{await api("/api/admin/services",{method:"POST",body:JSON.stringify({slug:f.get("slug"),title:f.get("title"),description:f.get("description"),priceLabel:f.get("priceLabel"),durationDays:f.get("durationDays")||null})});form.reset();status("serviceStatus","Услуга добавлена.");await loadCatalog()}catch(err){const message=err.message==="service_slug_already_exists"?"Этот код уже занят: услуга с таким кодом уже создана. Укажите другой код.":err.message;status("serviceStatus","Ошибка: "+message,true)}finally{btn.disabled=false}});
  $("paymentForm").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget;const f=new FormData(form);try{await api("/api/admin/payment-methods",{method:"POST",body:JSON.stringify({title:f.get("title"),instructions:f.get("instructions"),paymentDetails:f.get("paymentDetails")})});form.reset();status("paymentStatus","Способ оплаты добавлен.");await loadCatalog()}catch(err){status("paymentStatus","Ошибка: "+err.message,true)}});
