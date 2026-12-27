@@ -1464,7 +1464,7 @@ async function supportAssistantRespond({ticketId,userId,userText,source="web",te
         if(!content)throw new Error("OpenRouter empty response");
         let parsed;
         try{
-          const clean=String(content).replace(/^\\s*\`\`\`(?:json)?/i,"").replace(/\`\`\`\\s*$/,"").trim();
+          const clean=String(content).replace(/^\s*```(?:json)?/i,"").replace(/```\s*$/,"").trim();
           const jsonStart=clean.indexOf("{"),jsonEnd=clean.lastIndexOf("}");
           parsed=JSON.parse(jsonStart>=0&&jsonEnd>jsonStart?clean.slice(jsonStart,jsonEnd+1):clean);
         }catch(_){parsed={reply:String(content),escalate:false};}
