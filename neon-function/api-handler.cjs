@@ -4032,11 +4032,16 @@ async function main(req,res,forcedPath) {
     );
     if (!passBefore.rowCount) return out(res,403,{error:"active_palitra_pass_required"});
     const existingBefore = await pool.query(
-      "SELECT minecraft_username,last_changed_at FROM public.minecraft_pass_profiles WHERE user_id=$1",
+      "SELECT minecraft_username,minecraft_uuid,last_changed_at FROM public.minecraft_pass_profiles WHERE user_id=$1",
       [u.id]
     );
+    let mojangProfile;
+    try { mojangProfile = await lookupMinecraftProfile(requestedName); }
+    catch (_) { return out(res,503,{error:"minecraft_profile_provider_unavailable"}); }
+    if (!mojangProfile.found) return out(res,400,{error:"minecraft_profile_not_found"});
     if (existingBefore.rowCount &&
-        existingBefore.rows[0].minecraft_username.toLowerCase() === requestedName.toLowerCase()) {
+        existingBefore.rows[0].minecraft_username.toLowerCase() === mojangProfile.username.toLowerCase() &&
+        String(existingBefore.rows[0].minecraft_uuid).trim() === mojangProfile.uuid) {
       return out(res,200,{ok:true,unchanged:true,username:existingBefore.rows[0].minecraft_username,
         nextChangeAt:new Date(new Date(existingBefore.rows[0].last_changed_at).getTime()+72*60*60*1000).toISOString()});
     }
@@ -4046,11 +4051,6 @@ async function main(req,res,forcedPath) {
         return out(res,429,{error:"nickname_change_cooldown",availableAt:availableAt.toISOString(),
           remainingSeconds:Math.ceil((availableAt.getTime()-Date.now())/1000)});
     }
-
-    let mojangProfile;
-    try { mojangProfile = await lookupMinecraftProfile(requestedName); }
-    catch (_) { return out(res,503,{error:"minecraft_profile_provider_unavailable"}); }
-    if (!mojangProfile.found) return out(res,400,{error:"minecraft_profile_not_found"});
 
     const client = await pool.connect();
     try {
@@ -4070,7 +4070,8 @@ async function main(req,res,forcedPath) {
         "SELECT minecraft_username,minecraft_uuid,last_changed_at FROM public.minecraft_pass_profiles WHERE user_id=$1 FOR UPDATE",
         [u.id]
       );
-      if (current.rowCount && current.rows[0].minecraft_username.toLowerCase() === mojangProfile.username.toLowerCase()) {
+      if (current.rowCount && current.rows[0].minecraft_username.toLowerCase() === mojangProfile.username.toLowerCase() &&
+          String(current.rows[0].minecraft_uuid).trim() === mojangProfile.uuid) {
         await client.query("COMMIT");
         return out(res,200,{ok:true,unchanged:true,username:current.rows[0].minecraft_username,
           nextChangeAt:new Date(new Date(current.rows[0].last_changed_at).getTime()+72*60*60*1000).toISOString()});
@@ -4115,7 +4116,7 @@ async function main(req,res,forcedPath) {
     if (!admin) return out(res,401,{error:"authentication_required"});
     if (!admin.is_admin) return out(res,403,{error:"admin_required"});
     const url = new URL(req.url,"https://api.nettlegroup.space");
-    const q = txt(url.searchParams.get("q"),100);
+    const q = txt(url.searchParams.get("q"),100).replace(/^@/,"");
     const pattern = "%"+q+"%";
     const result = await pool.query(
       "SELECT u.id,u.telegram_id::text AS telegram_id,u.telegram_username,u.display_name,u.email,"+
@@ -4160,7 +4161,7 @@ async function main(req,res,forcedPath) {
       );
       const oldName = current.rows[0]?.minecraft_username || null;
       if (oldName && oldName.toLowerCase() === mojangProfile.username.toLowerCase() &&
-          current.rows[0].minecraft_uuid === mojangProfile.uuid) {
+          String(current.rows[0].minecraft_uuid).trim() === mojangProfile.uuid) {
         await client.query("COMMIT");
         return out(res,200,{ok:true,unchanged:true,userId:targetUserId,username:oldName});
       }
