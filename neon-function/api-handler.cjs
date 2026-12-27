@@ -336,7 +336,10 @@ function cookieDomainAttribute() {
   return domain ? "; Domain="+domain : "";
 }
 function setAccountSessionCookie(res,token) {
-  res.setHeader("Set-Cookie",COOKIE+"="+encodeURIComponent(token)+"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age="+TTL+cookieDomainAttribute());
+  const sessionCookie=COOKIE+"="+encodeURIComponent(token)+"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age="+TTL+cookieDomainAttribute();
+  // Remove a previous API-host-only cookie so it cannot shadow the shared subdomain session.
+  const clearLegacyCookie=COOKIE+"=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0";
+  res.setHeader("Set-Cookie",[clearLegacyCookie,sessionCookie]);
 }
 function redirectAccount(res,query) {
   const target=new URL("/account.html",process.env.SITE_ORIGIN||"https://www.nettlegroup.space");
