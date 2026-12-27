@@ -1299,6 +1299,10 @@ function supportProjectLabel(slug) {
   return SUPPORT_PROJECT_LABELS[key] || key.split("-").map(part=>part.charAt(0).toUpperCase()+part.slice(1)).join(" ");
 }
 function resolveSupportProject(req, requested) {
+  // A central support page can be opened from another project (?project=palitra).
+  // Explicit project IDs are therefore preferred; origin detection is the fallback.
+  const explicit=txt(requested || req.headers["x-nettle-project"],40).toLowerCase();
+  if(/^[a-z0-9][a-z0-9-]{1,39}$/.test(explicit)) return explicit;
   let host="";
   try { host=new URL(String(req.headers.origin||"")).hostname.toLowerCase(); } catch (_) {}
   if(host==="vpn.nettlegroup.space" || host.endsWith(".vpn.nettlegroup.space")) return "nettlevpn";
@@ -1306,9 +1310,7 @@ function resolveSupportProject(req, requested) {
   if(host==="springvision.nettlegroup.space" || host.endsWith(".springvision.nettlegroup.space")) return "springvision";
   if(host==="znarium.nettlegroup.space" || host.endsWith(".znarium.nettlegroup.space")) return "znarium";
   if(host==="nettlegroup.space" || host==="www.nettlegroup.space") return "nettlegroup";
-  const explicit=txt(requested || req.headers["x-nettle-project"],40).toLowerCase();
-  if(/^[a-z0-9][a-z0-9-]{1,39}$/.test(explicit)) return explicit;
-  return "nettlevpn";
+  return "nettlegroup";
 }
 
 async function supportAssistantRespond({ticketId,userId,userText,source="web",telegramChatId=null,botConfig=null}) {
