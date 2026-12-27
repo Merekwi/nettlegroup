@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS public.service_grants (
 CREATE TABLE IF NOT EXISTS public.minecraft_pass_profiles (
   user_id BIGINT PRIMARY KEY REFERENCES public.user_profiles(id) ON DELETE CASCADE,
   minecraft_username TEXT NOT NULL,
-  minecraft_uuid CHAR(32) NOT NULL,
+  minecraft_uuid CHAR(32),
   last_changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
