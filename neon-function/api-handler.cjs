@@ -1334,6 +1334,48 @@ function resolveSupportProject(req, requested) {
   return "nettlegroup";
 }
 
+
+const SUPPORT_AI_RELAY_URL = "https://br-little-union-b9iipjfz-nettleapi.compute.c-7.eu-central-1.aws.neon.tech/_internal/support-ai";
+function supportAiRelaySignature(secret,timestamp,method,path,body) {
+  return crypto.createHmac("sha256",secret)
+    .update(["nettle-support-ai-relay-v1",timestamp,method,path,body].join("\n"))
+    .digest("hex");
+}
+async function supportOpenRouterFetch(targetUrl,options={}) {
+  if(process.env.OPENROUTER_API_KEY) return fetch(targetUrl,options);
+  const target=new URL(targetUrl);
+  if(target.origin!=="https://openrouter.ai" ||
+     !["/api/v1/key","/api/v1/chat/completions"].includes(target.pathname) ||
+     target.search) throw new Error("support_ai_relay_target_invalid");
+  const secret=String(process.env.SESSION_SECRET||"");
+  if(secret.length<32) throw new Error("support_ai_relay_not_configured");
+  const method=String(options.method||"GET").toUpperCase();
+  if(!["GET","POST"].includes(method)) throw new Error("support_ai_relay_method_invalid");
+  const rawBody=typeof options.body==="string"?options.body:"";
+  let canonicalBody="";
+  if(rawBody) canonicalBody=JSON.stringify(JSON.parse(rawBody));
+  if(method==="POST"&&!canonicalBody) throw new Error("support_ai_relay_body_required");
+  const timestamp=String(Date.now());
+  const signature=supportAiRelaySignature(secret,timestamp,method,target.pathname,canonicalBody);
+  const originalHeaders=options.headers||{};
+  const getHeader=(name)=>String(originalHeaders[name]||originalHeaders[name.toLowerCase()]||"");
+  const relayHeaders={
+    "Content-Type":"application/json",
+    "X-Nettle-AI-Timestamp":timestamp,
+    "X-Nettle-AI-Signature":signature,
+    "X-Nettle-AI-Method":method,
+    "X-Nettle-AI-Path":target.pathname,
+    "X-Nettle-AI-Referer":getHeader("HTTP-Referer")||"https://support.nettlegroup.space",
+    "X-Nettle-AI-Title":getHeader("X-Title")||"Nettle Group Support"
+  };
+  return fetch(SUPPORT_AI_RELAY_URL,{
+    method:"POST",
+    headers:relayHeaders,
+    body:JSON.stringify({payload:canonicalBody?JSON.parse(canonicalBody):null}),
+    signal:options.signal||AbortSignal.timeout(25000)
+  });
+}
+
 async function supportAssistantRespond({ticketId,userId,userText,source="web",telegramChatId=null,botConfig=null,projectSlug="nettlevpn"}) {
   const message=String(userText||"").trim().slice(0,4000);
   projectSlug=String(projectSlug||"nettlevpn").toLowerCase();
@@ -1409,7 +1451,7 @@ async function supportAssistantRespond({ticketId,userId,userText,source="web",te
   if(!reply&&!escalate && projectSlug!=="nettlevpn") {
     const apiKey=process.env.OPENROUTER_API_KEY;
     const model=process.env.OPENROUTER_MODEL||"google/gemma-4-31b-it:free";
-    if(!apiKey) escalate=true;
+    if(!apiKey&&!process.env.SESSION_SECRET) escalate=true;
     else {
       try {
         const [profile,recentTickets,history]=await Promise.all([
@@ -1426,7 +1468,7 @@ async function supportAssistantRespond({ticketId,userId,userText,source="web",te
           role:item.sender_role==="user"?"user":"assistant",
           content:String(item.body||"").slice(0,2500)
         }));
-        const response=await fetch("https://openrouter.ai/api/v1/chat/completions",{
+        const response=await supportOpenRouterFetch("https://openrouter.ai/api/v1/chat/completions",{
           method:"POST",
           headers:{
             "Authorization":"Bearer "+apiKey,
@@ -1486,7 +1528,7 @@ async function supportAssistantRespond({ticketId,userId,userText,source="web",te
   if(!reply&&!escalate && projectSlug==="nettlevpn") {
     const apiKey=process.env.OPENROUTER_API_KEY;
     const model=process.env.OPENROUTER_MODEL||"google/gemma-4-31b-it:free";
-    if(!apiKey) escalate=true;
+    if(!apiKey&&!process.env.SESSION_SECRET) escalate=true;
     else {
       try {
         const [profile,wallet,grant,topups,transactions,recentTickets]=await Promise.all([
@@ -1530,7 +1572,7 @@ async function supportAssistantRespond({ticketId,userId,userText,source="web",te
           role:item.sender_role==="user"?"user":"assistant",
           content:String(item.body||"").slice(0,2500)
         }));
-        const response=await fetch("https://openrouter.ai/api/v1/chat/completions",{
+        const response=await supportOpenRouterFetch("https://openrouter.ai/api/v1/chat/completions",{
           method:"POST",
           headers:{
             "Authorization":"Bearer "+apiKey,
@@ -2753,10 +2795,67 @@ async function runCalendarClockTick(delivery) {
   finally{client.release();}
 }
 
+
+async function handleSupportAiRelay(req,res) {
+  if(req.method!=="POST") return out(res,405,{error:"method_not_allowed"});
+  const secret=String(process.env.SESSION_SECRET||"");
+  const timestamp=String(headersOf(req)["x-nettle-ai-timestamp"]||"");
+  const signature=String(headersOf(req)["x-nettle-ai-signature"]||"");
+  const method=String(headersOf(req)["x-nettle-ai-method"]||"").toUpperCase();
+  const path=String(headersOf(req)["x-nettle-ai-path"]||"");
+  if(secret.length<32||!/^[0-9]{13}$/.test(timestamp)||Math.abs(Date.now()-Number(timestamp))>90000)
+    return out(res,401,{error:"support_ai_relay_auth_failed"});
+  if(!((method==="GET"&&path==="/api/v1/key") ||
+       (method==="POST"&&path==="/api/v1/chat/completions")))
+    return out(res,400,{error:"support_ai_relay_target_invalid"});
+  const envelope=await readBody(req);
+  const payload=envelope&&Object.prototype.hasOwnProperty.call(envelope,"payload")?envelope.payload:null;
+  const canonicalBody=payload==null?"":JSON.stringify(payload);
+  if(canonicalBody.length>30000) return out(res,413,{error:"support_ai_relay_body_too_large"});
+  if(method==="POST"&&(!payload||!Array.isArray(payload.messages)||payload.messages.length<1||payload.messages.length>24))
+    return out(res,400,{error:"support_ai_relay_messages_invalid"});
+  const expected=Buffer.from(supportAiRelaySignature(secret,timestamp,method,path,canonicalBody),"hex");
+  let supplied;
+  try{supplied=Buffer.from(signature,"hex")}catch(_){return out(res,401,{error:"support_ai_relay_auth_failed"});}
+  if(supplied.length!==expected.length||!crypto.timingSafeEqual(supplied,expected))
+    return out(res,401,{error:"support_ai_relay_auth_failed"});
+  const apiKey=String(process.env.OPENROUTER_API_KEY||"");
+  if(!apiKey) return out(res,503,{error:"support_ai_provider_not_configured"});
+  const referer=String(headersOf(req)["x-nettle-ai-referer"]||"");
+  const allowedReferers=[SUPPORT_ORIGIN,VPN_ORIGIN,"https://www.nettlegroup.space",process.env.SITE_ORIGIN].filter(Boolean);
+  if(!allowedReferers.includes(referer)) return out(res,403,{error:"support_ai_relay_origin_invalid"});
+  const title=txt(headersOf(req)["x-nettle-ai-title"],100)||"Nettle Group Support";
+  const upstreamHeaders={
+    Authorization:"Bearer "+apiKey,
+    Accept:"application/json",
+    "HTTP-Referer":referer,
+    "X-Title":title
+  };
+  if(method==="POST") upstreamHeaders["Content-Type"]="application/json";
+  try {
+    const upstream=await fetch("https://openrouter.ai"+path,{
+      method,headers:upstreamHeaders,
+      ...(method==="POST"?{body:canonicalBody}:{}),
+      signal:AbortSignal.timeout(25000)
+    });
+    const text=await upstream.text();
+    res.statusCode=upstream.status;
+    res.setHeader("Content-Type",upstream.headers.get("content-type")||"application/json; charset=utf-8");
+    res.setHeader("Cache-Control","no-store");
+    for(const header of ["retry-after","x-ratelimit-remaining","x-ratelimit-reset"])
+      if(upstream.headers.get(header))res.setHeader(header,upstream.headers.get(header));
+    return res.end(text.slice(0,200000));
+  } catch(error) {
+    console.error("NettleGroup support AI relay failed:",String(error&&error.message||error).slice(0,180));
+    return out(res,502,{error:"support_ai_provider_unavailable"});
+  }
+}
+
 async function main(req,res,forcedPath) {
   // Header access is normalized by headersOf(req), including Neon internal invocations.
   const path = forcedPath || (new URL(req.url,"https://localhost").pathname.replace(/\/+$/,"") || "/");
   const host=String(headersOf(req).host||"").split(":")[0].toLowerCase();
+  if(path==="/_internal/support-ai") return handleSupportAiRelay(req,res);
   if(host==="support.nettlegroup.space"&&(req.method==="GET"||req.method==="HEAD")&&!path.startsWith("/api/")) {
     if(path==="/"||path==="/index.html"||path==="/support.html") {
       res.statusCode=200;
@@ -5024,10 +5123,10 @@ async function main(req,res,forcedPath) {
   }
   if(path==="/api/admin/support/ai-test"&&req.method==="POST") {
     const apiKey=process.env.OPENROUTER_API_KEY;
-    if(!apiKey)return out(res,503,{ok:false,error:"openrouter_key_missing"});
+    if(!apiKey&&!process.env.SESSION_SECRET)return out(res,503,{ok:false,error:"openrouter_key_missing"});
     let quota=null;
     try {
-      const keyResponse=await fetch("https://openrouter.ai/api/v1/key",{
+      const keyResponse=await supportOpenRouterFetch("https://openrouter.ai/api/v1/key",{
         headers:{Authorization:"Bearer "+apiKey,Accept:"application/json"},
         signal:AbortSignal.timeout(8000)
       });
@@ -5043,7 +5142,7 @@ async function main(req,res,forcedPath) {
     const failures=[];
     for(const modelId of candidates) {
       try {
-        const response=await fetch("https://openrouter.ai/api/v1/chat/completions",{
+        const response=await supportOpenRouterFetch("https://openrouter.ai/api/v1/chat/completions",{
           method:"POST",
           headers:{
             Authorization:"Bearer "+apiKey,

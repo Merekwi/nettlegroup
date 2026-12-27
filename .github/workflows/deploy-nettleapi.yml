@@ -109,10 +109,13 @@ jobs:
             echo "PRESIDENTIAL_DATABASE_URL=$PRESIDENTIAL_DATABASE_URL"
           } >> "$GITHUB_ENV"
 
-      - name: Deploy the API Function to the dedicated runtime project
+      - name: Deploy shared AI relay, then the dedicated API runtime
         shell: bash
         run: |
           set -euo pipefail
+          # The original Nettle API branch already holds the OpenRouter secret.
+          # Omitting --env preserves existing write-only secrets on this deployment.
+          neon functions deploy nettleapi --src neon-function --project-id dry-shape-51006688 --branch br-little-union-b9iipjfz
           deploy_args=(
             nettleapi
             --src neon-function
