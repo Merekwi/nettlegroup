@@ -39,7 +39,7 @@ function isNettleGroupOrigin(origin) {
   } catch (_) { return false; }
 }
 function headersOf(req) {
-  const headers=req && headersOf(req);
+  const headers=req && req.headers;
   if (!headers || typeof headers !== "object") return Object.create(null);
   if (typeof headers.get === "function") {
     return new Proxy(Object.create(null), {
