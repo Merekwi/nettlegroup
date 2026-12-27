@@ -61,7 +61,7 @@
 <section class="account-panel">
 <div class="account-kicker">PALITRA · MINECRAFT</div>
 <h2>Привязка игрового ника</h2>
-<p class="account-muted">Укажи ник Java Edition, под которым будешь заходить на сервер Palitra. Ник сверяется с профилем Minecraft.</p>
+<p class="account-muted">Укажи ник Java Edition, под которым будешь заходить на сервер Palitra. Поддерживаются лицензионные и пиратские лаунчеры.</p>
 <form id="minecraftProfileForm">
 <label class="account-field">Minecraft ник
 <input id="minecraftUsername" name="minecraftUsername" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" autocomplete="off" placeholder="Например, Player_01">
@@ -69,7 +69,7 @@
 <p id="minecraftProfileHint" class="account-muted" aria-live="polite">Проверяем проходку…</p>
 <button id="minecraftProfileSave" class="account-button" type="submit" disabled>Сохранить ник</button>
 </form>
-<p class="account-muted">Самостоятельно менять ник можно раз в 72 часа. Для внеплановой смены напиши <a href="https://t.me/merekwi" target="_blank" rel="noopener">@merekwi</a>: администрация обновит ник прямо в профиле.</p>
+<p class="account-muted">Самостоятельно менять ник можно раз в 72 часа. Для внеплановой смены обратись в общую поддержку NettleGroup и VPN: <a href="https://t.me/merekwi" target="_blank" rel="noopener">@merekwi</a>. Администрация обновит ник прямо в профиле.</p>
 <div id="minecraftProfileStatus" class="account-status" aria-live="polite"></div>
 </section>
 <div class="account-grid">
@@ -83,7 +83,7 @@
 <div class="account-sep"></div>
 <div>
 <h3>Профили Minecraft</h3>
-<p class="account-muted">Администрация может изменить игровой ник напрямую в профиле пользователя. Это изменение не требует ожидания 72 часов.</p>
+<p class="account-muted">Администрация может изменить игровой ник напрямую в профиле пользователя. Это изменение не требует ожидания 72 часов. Обращения принимает общая поддержка NettleGroup и VPN.</p>
 <form id="minecraftAdminSearchForm" class="account-grid">
 <label class="account-field">Поиск аккаунта (ID, Telegram, email, ник)
 <input id="minecraftAdminQuery" name="q" maxlength="100" placeholder="Например, @username или ID">
@@ -170,7 +170,7 @@
      }
      input.disabled=false;
      if(!data.username){
-       hint.textContent="Проходка активна. Привяжи свой действующий ник Minecraft.";
+       hint.textContent="Проходка активна. Укажи ник, под которым заходишь на сервер." ;
        button.disabled=false;return;
      }
      if(data.canChange){
@@ -552,7 +552,7 @@
    e.preventDefault();
    const button=$("minecraftProfileSave"),username=$("minecraftUsername").value.trim();
    if(button.disabled)return;
-   button.disabled=true;status("minecraftProfileStatus","Проверяем ник Minecraft и сохраняем профиль…");
+   button.disabled=true;status("minecraftProfileStatus","Сохраняем ник Minecraft…");
    try{
      const result=await api("/api/minecraft/profile",{method:"POST",body:JSON.stringify({minecraftUsername:username})});
      status("minecraftProfileStatus",result.unchanged?"Этот ник уже привязан к профилю.":"Ник Minecraft успешно привязан к NettleGroup.");
@@ -561,11 +561,8 @@
      const messages={
        active_palitra_pass_required:"Для привязки нужна действующая проходка Palitra.",
        minecraft_username_invalid:"Ник должен содержать 3–16 латинских букв, цифр или подчёркиваний.",
-       minecraft_profile_not_found:"Такой ник не найден в профилях Minecraft. Проверь написание.",
-       minecraft_profile_provider_unavailable:"Сервис проверки Minecraft временно недоступен. Попробуй позже.",
        nickname_change_cooldown:"Самостоятельная смена доступна раз в 72 часа. Внеплановую смену выполняет администрация.",
        minecraft_nickname_already_linked:"Этот Minecraft-ник уже привязан к другому аккаунту NettleGroup.",
-       minecraft_account_already_linked:"Этот Minecraft-аккаунт уже привязан к другому аккаунту NettleGroup."
      };
      status("minecraftProfileStatus",messages[error.message]||("Не удалось сохранить ник: "+error.message),true);
      await loadMinecraftProfile();
@@ -583,7 +580,7 @@
    const minecraftUsername=$("minecraftAdminUsername").value.trim();
    const reason=$("minecraftAdminReason").value.trim();
    if(!Number.isSafeInteger(userId)||userId<1)return;
-   button.disabled=true;status("minecraftAdminStatus","Проверяем ник и обновляем профиль…");
+   button.disabled=true;status("minecraftAdminStatus","Обновляем профиль…");
    try{
      const result=await api("/api/admin/minecraft/profile",{method:"POST",body:JSON.stringify({userId,minecraftUsername,reason})});
      status("minecraftAdminStatus",result.unchanged?"Этот ник уже указан в профиле.":"Ник пользователя изменён на "+result.username+". Самостоятельная смена снова будет доступна через 72 часа.");
@@ -592,10 +589,7 @@
    }catch(error){
      const messages={
        minecraft_admin_profile_fields_invalid:"Укажите аккаунт, корректный ник и причину изменения.",
-       minecraft_profile_not_found:"Такой ник не найден в профилях Minecraft.",
-       minecraft_profile_provider_unavailable:"Сервис проверки Minecraft временно недоступен.",
        minecraft_nickname_already_linked:"Этот ник уже используется другим профилем NettleGroup.",
-       minecraft_account_already_linked:"Этот Minecraft-аккаунт уже привязан к другому профилю."
      };
      status("minecraftAdminStatus",messages[error.message]||("Не удалось изменить профиль: "+error.message),true);
    }finally{button.disabled=false}
