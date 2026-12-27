@@ -105,6 +105,218 @@ CREATE TABLE IF NOT EXISTS public.service_grants (
   CONSTRAINT service_grants_expiry_valid CHECK (expires_at IS NULL OR expires_at > starts_at)
 );
 
+CREATE TABLE IF NOT EXISTS public.minecraft_pass_profiles (
+  user_id BIGINT PRIMARY KEY REFERENCES public.user_profiles(id) ON DELETE CASCADE,
+  minecraft_username TEXT NOT NULL,
+  minecraft_uuid CHAR(32) NOT NULL,
+  last_changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT minecraft_pass_profiles_username_format
+    CHECK (minecraft_username ~ '^[A-Za-z0-9_]{3,16}
+  setting_value JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_by BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+
+-- Nettle Group wallet: balances are integer kopecks, never floating-point rubles.
+CREATE TABLE IF NOT EXISTS public.wallet_accounts (
+  user_id BIGINT PRIMARY KEY REFERENCES public.user_profiles(id) ON DELETE RESTRICT,
+  balance_kopecks BIGINT NOT NULL DEFAULT 0 CHECK (balance_kopecks >= 0),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.wallet_topups (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  order_code TEXT NOT NULL UNIQUE,
+  user_id BIGINT NOT NULL REFERENCES public.user_profiles(id) ON DELETE RESTRICT,
+  amount_kopecks BIGINT NOT NULL CHECK (amount_kopecks >= 10000 AND amount_kopecks <= 5000000),
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending','paid_submitted','approved','rejected','cancelled')),
+  payment_reference TEXT NOT NULL DEFAULT '',
+  user_comment TEXT NOT NULL DEFAULT '',
+  admin_comment TEXT NOT NULL DEFAULT '',
+  payment_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+  reviewed_by BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  reviewed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.wallet_transactions (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES public.user_profiles(id) ON DELETE RESTRICT,
+  amount_kopecks BIGINT NOT NULL CHECK (amount_kopecks <> 0),
+  balance_after_kopecks BIGINT NOT NULL CHECK (balance_after_kopecks >= 0),
+  transaction_type TEXT NOT NULL CHECK (transaction_type IN ('topup','purchase','refund','adjustment')),
+  reference_type TEXT,
+  reference_id BIGINT,
+  description TEXT NOT NULL DEFAULT '',
+  created_by BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS wallet_topups_user_created_idx
+  ON public.wallet_topups(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS wallet_topups_status_created_idx
+  ON public.wallet_topups(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS wallet_transactions_user_created_idx
+  ON public.wallet_transactions(user_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS wallet_transactions_wallet_topup_unique_idx
+  ON public.wallet_transactions(reference_id)
+  WHERE reference_type='wallet_topup' AND reference_id IS NOT NULL AND transaction_type='topup';
+
+CREATE TABLE IF NOT EXISTS public.audit_logs (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  actor_user_id BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  action TEXT NOT NULL,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT,
+  details JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS payment_tickets_user_created_idx ON public.payment_tickets(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS payment_tickets_status_created_idx ON public.payment_tickets(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS service_grants_user_status_idx ON public.service_grants(user_id, status, expires_at);
+CREATE INDEX IF NOT EXISTS audit_logs_created_idx ON public.audit_logs(created_at DESC);
+
+-- Euromix native app sign-in codes. See migration
+-- database/migrations/2026-11-26-euromix-auth-codes.sql.
+CREATE TABLE IF NOT EXISTS public.euromix_auth_codes (
+  code_hash TEXT PRIMARY KEY,
+  user_id BIGINT REFERENCES public.user_profiles(id) ON DELETE CASCADE,
+  telegram_id BIGINT REFERENCES public.user_profiles(telegram_id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT euromix_auth_codes_identity_check CHECK (user_id IS NOT NULL OR telegram_id IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS euromix_auth_codes_expiry_idx
+  ON public.euromix_auth_codes (expires_at)
+  WHERE consumed_at IS NULL;
+
+-- Short-lived, one-use links for the initial Google OAuth setup.
+-- The raw token is never stored, only its MD5 digest; generated tokens contain 256 bits of randomness.
+CREATE TABLE IF NOT EXISTS public.google_oauth_setup_tokens (
+  token_hash TEXT PRIMARY KEY CHECK (token_hash ~ '^[a-f0-9]{32}$'),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS google_oauth_setup_tokens_expiry_idx
+  ON public.google_oauth_setup_tokens (expires_at)
+  WHERE used_at IS NULL;
+),
+  CONSTRAINT minecraft_pass_profiles_uuid_format
+    CHECK (minecraft_uuid ~ '^[a-f0-9]{32}
+  setting_value JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_by BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+
+-- Nettle Group wallet: balances are integer kopecks, never floating-point rubles.
+CREATE TABLE IF NOT EXISTS public.wallet_accounts (
+  user_id BIGINT PRIMARY KEY REFERENCES public.user_profiles(id) ON DELETE RESTRICT,
+  balance_kopecks BIGINT NOT NULL DEFAULT 0 CHECK (balance_kopecks >= 0),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.wallet_topups (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  order_code TEXT NOT NULL UNIQUE,
+  user_id BIGINT NOT NULL REFERENCES public.user_profiles(id) ON DELETE RESTRICT,
+  amount_kopecks BIGINT NOT NULL CHECK (amount_kopecks >= 10000 AND amount_kopecks <= 5000000),
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending','paid_submitted','approved','rejected','cancelled')),
+  payment_reference TEXT NOT NULL DEFAULT '',
+  user_comment TEXT NOT NULL DEFAULT '',
+  admin_comment TEXT NOT NULL DEFAULT '',
+  payment_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+  reviewed_by BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  reviewed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.wallet_transactions (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES public.user_profiles(id) ON DELETE RESTRICT,
+  amount_kopecks BIGINT NOT NULL CHECK (amount_kopecks <> 0),
+  balance_after_kopecks BIGINT NOT NULL CHECK (balance_after_kopecks >= 0),
+  transaction_type TEXT NOT NULL CHECK (transaction_type IN ('topup','purchase','refund','adjustment')),
+  reference_type TEXT,
+  reference_id BIGINT,
+  description TEXT NOT NULL DEFAULT '',
+  created_by BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS wallet_topups_user_created_idx
+  ON public.wallet_topups(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS wallet_topups_status_created_idx
+  ON public.wallet_topups(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS wallet_transactions_user_created_idx
+  ON public.wallet_transactions(user_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS wallet_transactions_wallet_topup_unique_idx
+  ON public.wallet_transactions(reference_id)
+  WHERE reference_type='wallet_topup' AND reference_id IS NOT NULL AND transaction_type='topup';
+
+CREATE TABLE IF NOT EXISTS public.audit_logs (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  actor_user_id BIGINT REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  action TEXT NOT NULL,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT,
+  details JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS payment_tickets_user_created_idx ON public.payment_tickets(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS payment_tickets_status_created_idx ON public.payment_tickets(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS service_grants_user_status_idx ON public.service_grants(user_id, status, expires_at);
+CREATE INDEX IF NOT EXISTS audit_logs_created_idx ON public.audit_logs(created_at DESC);
+
+-- Euromix native app sign-in codes. See migration
+-- database/migrations/2026-11-26-euromix-auth-codes.sql.
+CREATE TABLE IF NOT EXISTS public.euromix_auth_codes (
+  code_hash TEXT PRIMARY KEY,
+  user_id BIGINT REFERENCES public.user_profiles(id) ON DELETE CASCADE,
+  telegram_id BIGINT REFERENCES public.user_profiles(telegram_id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT euromix_auth_codes_identity_check CHECK (user_id IS NOT NULL OR telegram_id IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS euromix_auth_codes_expiry_idx
+  ON public.euromix_auth_codes (expires_at)
+  WHERE consumed_at IS NULL;
+
+-- Short-lived, one-use links for the initial Google OAuth setup.
+-- The raw token is never stored, only its MD5 digest; generated tokens contain 256 bits of randomness.
+CREATE TABLE IF NOT EXISTS public.google_oauth_setup_tokens (
+  token_hash TEXT PRIMARY KEY CHECK (token_hash ~ '^[a-f0-9]{32}$'),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS google_oauth_setup_tokens_expiry_idx
+  ON public.google_oauth_setup_tokens (expires_at)
+  WHERE used_at IS NULL;
+)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS minecraft_pass_profiles_username_lower_key
+  ON public.minecraft_pass_profiles (lower(minecraft_username));
+CREATE UNIQUE INDEX IF NOT EXISTS minecraft_pass_profiles_uuid_key
+  ON public.minecraft_pass_profiles (minecraft_uuid);
+CREATE INDEX IF NOT EXISTS minecraft_pass_profiles_last_changed_idx
+  ON public.minecraft_pass_profiles (last_changed_at);
+
 CREATE TABLE IF NOT EXISTS public.site_settings (
   setting_key TEXT PRIMARY KEY,
   setting_value JSONB NOT NULL DEFAULT '{}'::jsonb,
