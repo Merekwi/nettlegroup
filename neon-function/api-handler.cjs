@@ -5140,6 +5140,7 @@ async function main(req,res,forcedPath) {
     }
     const candidates=[...new Set(["meta/muse-ember-1.1:free",process.env.OPENROUTER_MODEL||"google/gemma-4-31b-it:free","openrouter/free"])];
     const failures=[];
+    let creditsRequired=false;
     for(const modelId of candidates) {
       try {
         const response=await supportOpenRouterFetch("https://openrouter.ai/api/v1/chat/completions",{
@@ -5163,6 +5164,7 @@ async function main(req,res,forcedPath) {
           const detail=await response.text().catch(()=>"");
           let err={};try{err=JSON.parse(detail).error||{}}catch(_){}
           const limitSource=err.metadata?.limit_source||"";
+          if(response.status===402) { creditsRequired=true; break; }
           failures.push(modelId+": HTTP "+response.status+" "+String(err.message||err.code||"").slice(0,180)+(limitSource?" limit="+limitSource:""));
           if(limitSource==="openrouter_free_tier_daily"||limitSource==="openrouter_free_tier_per_minute")break;
           continue;
@@ -5187,6 +5189,7 @@ async function main(req,res,forcedPath) {
         failures.push(modelId+": "+String(error.message||error).slice(0,180));
       }
     }
+    if(creditsRequired) return out(res,402,{ok:false,error:"openrouter_credits_required",quota});
     return out(res,503,{ok:false,error:"openrouter_models_unavailable",details:failures.slice(0,3),quota});
   }
   if(path==="/api/store/promo/validate"&&req.method==="POST") {

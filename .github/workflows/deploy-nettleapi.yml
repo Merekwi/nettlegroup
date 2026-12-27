@@ -660,6 +660,8 @@ jobs:
                 console.log("NettleVPN support AI live test passed: " + supportAiTestData.model + " / " + (supportAiTestData.provider || "provider hidden"));
               } else if (supportAiTestData.error === "openrouter_free_daily_limit") {
                 console.log("NettleVPN support AI is configured, but OpenRouter free daily quota is exhausted: " + JSON.stringify(supportAiTestData.quota));
+              } else if (supportAiTestData.error === "openrouter_credits_required") {
+                console.log("Nettle Group support AI relay reached OpenRouter, but the account or key has insufficient credits (HTTP 402); human handoff remains available.");
               } else if (supportAiTestData.error === "openrouter_key_missing") {
                 console.log("NettleVPN support AI key is not configured in the new runtime; human handoff remains available.");
               } else {
