@@ -575,47 +575,6 @@ async function userFor(req) {
 }
 function txt(v,n) { return typeof v === "string" ? v.trim().slice(0,n) : ""; }
 
-function normalizeMinecraftUuid(value) {
-  const uuid = String(value || "").replace(/-/g, "").toLowerCase();
-  return /^[a-f0-9]{32}$/.test(uuid) ? uuid : null;
-}
-
-async function lookupMinecraftProfile(username) {
-  const endpoints = [
-    "https://api.minecraftservices.com/minecraft/profile/lookup/name/" + encodeURIComponent(username),
-    "https://api.mojang.com/users/profiles/minecraft/" + encodeURIComponent(username)
-  ];
-  let lastError = null;
-  for (const endpoint of endpoints) {
-    try {
-      const response = await fetch(endpoint, {
-        headers: { Accept: "application/json", "User-Agent": "NettleGroup-MinecraftPass/1.0" },
-        signal: AbortSignal.timeout(7000)
-      });
-      if (response.status === 204 || response.status === 404) return { found: false };
-      if (response.status === 403 || response.status === 429 || response.status >= 500) {
-        lastError = new Error("minecraft_profile_provider_unavailable");
-        continue;
-      }
-      if (!response.ok) {
-        lastError = new Error("minecraft_profile_lookup_failed");
-        continue;
-      }
-      const data = await response.json();
-      const uuid = normalizeMinecraftUuid(data.id);
-      if (!uuid || typeof data.name !== "string" || !/^[A-Za-z0-9_]{3,16}$/.test(data.name)) {
-        lastError = new Error("minecraft_profile_response_invalid");
-        continue;
-      }
-      return { found: true, username: data.name, uuid };
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw lastError || new Error("minecraft_profile_provider_unavailable");
-}
-
-
 const WALLET_TOPUP_SETTING_KEY = "wallet_topup";
 function isNettleGroupOrigin(req) {
   return [process.env.SITE_ORIGIN, PAGES_ORIGIN].filter(Boolean).includes(req.headers.origin);
@@ -2663,6 +2622,7 @@ async function main(req,res,forcedPath) {
 
 
   // Read-only pass verification for the Minecraft server mod.
+  // Minecraft Java offline/cracked accounts are checked by the server nickname only.
   if ((path === "/api/minecraft/pass/check" || path === "/api/pass/check" ||
        path === "/api/minecraft/check" || path === "/api/check-pass") &&
       (req.method === "GET" || req.method === "POST")) {
@@ -2682,17 +2642,13 @@ async function main(req,res,forcedPath) {
     const username = txt(body.username || body.nickname || body.nick || body.playerName ||
       url.searchParams.get("username") || url.searchParams.get("nickname") ||
       url.searchParams.get("nick") || url.searchParams.get("playerName"), 16);
-    const playerUuid = normalizeMinecraftUuid(body.uuid || body.playerUuid || url.searchParams.get("uuid") ||
-      url.searchParams.get("playerUuid") || "");
-    if (!/^[A-Za-z0-9_]{3,16}$/.test(username) || !playerUuid)
-      return out(res,400,{error:"username_and_valid_uuid_required",allowed:false});
+    if (!/^[A-Za-z0-9_]{3,16}$/.test(username))
+      return out(res,400,{error:"valid_username_required",allowed:false});
     const profile = await pool.query(
-      "SELECT user_id,minecraft_username,minecraft_uuid FROM public.minecraft_pass_profiles WHERE lower(minecraft_username)=lower($1)",
+      "SELECT user_id,minecraft_username FROM public.minecraft_pass_profiles WHERE lower(minecraft_username)=lower($1)",
       [username]
     );
     if (!profile.rowCount) return out(res,200,{allowed:false,reason:"nickname_not_registered"});
-    if (profile.rows[0].minecraft_uuid !== playerUuid)
-      return out(res,200,{allowed:false,reason:"minecraft_identity_mismatch"});
     const pass = await pool.query(
       "SELECT g.expires_at FROM public.service_grants g JOIN public.service_catalog s ON s.id=g.service_id " +
       "WHERE g.user_id=$1 AND s.slug='palitra-pass' AND g.status='active' AND g.starts_at<=now() " +
@@ -4032,16 +3988,11 @@ async function main(req,res,forcedPath) {
     );
     if (!passBefore.rowCount) return out(res,403,{error:"active_palitra_pass_required"});
     const existingBefore = await pool.query(
-      "SELECT minecraft_username,minecraft_uuid,last_changed_at FROM public.minecraft_pass_profiles WHERE user_id=$1",
+      "SELECT minecraft_username,last_changed_at FROM public.minecraft_pass_profiles WHERE user_id=$1",
       [u.id]
     );
-    let mojangProfile;
-    try { mojangProfile = await lookupMinecraftProfile(requestedName); }
-    catch (_) { return out(res,503,{error:"minecraft_profile_provider_unavailable"}); }
-    if (!mojangProfile.found) return out(res,400,{error:"minecraft_profile_not_found"});
     if (existingBefore.rowCount &&
-        existingBefore.rows[0].minecraft_username.toLowerCase() === mojangProfile.username.toLowerCase() &&
-        String(existingBefore.rows[0].minecraft_uuid).trim() === mojangProfile.uuid) {
+        existingBefore.rows[0].minecraft_username.toLowerCase() === requestedName.toLowerCase()) {
       return out(res,200,{ok:true,unchanged:true,username:existingBefore.rows[0].minecraft_username,
         nextChangeAt:new Date(new Date(existingBefore.rows[0].last_changed_at).getTime()+72*60*60*1000).toISOString()});
     }
@@ -4051,7 +4002,6 @@ async function main(req,res,forcedPath) {
         return out(res,429,{error:"nickname_change_cooldown",availableAt:availableAt.toISOString(),
           remainingSeconds:Math.ceil((availableAt.getTime()-Date.now())/1000)});
     }
-
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
@@ -4067,11 +4017,10 @@ async function main(req,res,forcedPath) {
         return out(res,403,{error:"active_palitra_pass_required"});
       }
       const current = await client.query(
-        "SELECT minecraft_username,minecraft_uuid,last_changed_at FROM public.minecraft_pass_profiles WHERE user_id=$1 FOR UPDATE",
+        "SELECT minecraft_username,last_changed_at FROM public.minecraft_pass_profiles WHERE user_id=$1 FOR UPDATE",
         [u.id]
       );
-      if (current.rowCount && current.rows[0].minecraft_username.toLowerCase() === mojangProfile.username.toLowerCase() &&
-          String(current.rows[0].minecraft_uuid).trim() === mojangProfile.uuid) {
+      if (current.rowCount && current.rows[0].minecraft_username.toLowerCase() === requestedName.toLowerCase()) {
         await client.query("COMMIT");
         return out(res,200,{ok:true,unchanged:true,username:current.rows[0].minecraft_username,
           nextChangeAt:new Date(new Date(current.rows[0].last_changed_at).getTime()+72*60*60*1000).toISOString()});
@@ -4087,10 +4036,9 @@ async function main(req,res,forcedPath) {
       const oldName = current.rows[0]?.minecraft_username || null;
       const saved = await client.query(
         "INSERT INTO public.minecraft_pass_profiles(user_id,minecraft_username,minecraft_uuid,last_changed_at,updated_at) " +
-        "VALUES($1,$2,$3,now(),now()) ON CONFLICT(user_id) DO UPDATE SET minecraft_username=EXCLUDED.minecraft_username," +
-        "minecraft_uuid=EXCLUDED.minecraft_uuid,last_changed_at=now(),updated_at=now() " +
-        "RETURNING minecraft_username,last_changed_at",
-        [u.id,mojangProfile.username,mojangProfile.uuid]
+        "VALUES($1,$2,NULL,now(),now()) ON CONFLICT(user_id) DO UPDATE SET minecraft_username=EXCLUDED.minecraft_username," +
+        "minecraft_uuid=NULL,last_changed_at=now(),updated_at=now() RETURNING minecraft_username,last_changed_at",
+        [u.id,requestedName]
       );
       await client.query(
         "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'minecraft_pass_profile',$3,$4::jsonb)",
@@ -4102,10 +4050,8 @@ async function main(req,res,forcedPath) {
         nextChangeAt:new Date(new Date(saved.rows[0].last_changed_at).getTime()+72*60*60*1000).toISOString()});
     } catch (error) {
       try { await client.query("ROLLBACK"); } catch (_) {}
-      if (error && error.code === "23505") {
-        return out(res,409,{error:error.constraint==="minecraft_pass_profiles_uuid_key"?
-          "minecraft_account_already_linked":"minecraft_nickname_already_linked"});
-      }
+      if (error && error.code === "23505")
+        return out(res,409,{error:"minecraft_nickname_already_linked"});
       throw error;
     } finally { client.release(); }
   }
@@ -4143,10 +4089,6 @@ async function main(req,res,forcedPath) {
     if (!Number.isSafeInteger(targetUserId) || targetUserId < 1 ||
         !/^[A-Za-z0-9_]{3,16}$/.test(requestedName) || !reason)
       return out(res,400,{error:"minecraft_admin_profile_fields_invalid"});
-    let mojangProfile;
-    try { mojangProfile = await lookupMinecraftProfile(requestedName); }
-    catch (_) { return out(res,503,{error:"minecraft_profile_provider_unavailable"}); }
-    if (!mojangProfile.found) return out(res,400,{error:"minecraft_profile_not_found"});
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
@@ -4156,21 +4098,19 @@ async function main(req,res,forcedPath) {
         return out(res,404,{error:"user_not_found"});
       }
       const current = await client.query(
-        "SELECT minecraft_username,minecraft_uuid FROM public.minecraft_pass_profiles WHERE user_id=$1 FOR UPDATE",
+        "SELECT minecraft_username FROM public.minecraft_pass_profiles WHERE user_id=$1 FOR UPDATE",
         [targetUserId]
       );
       const oldName = current.rows[0]?.minecraft_username || null;
-      if (oldName && oldName.toLowerCase() === mojangProfile.username.toLowerCase() &&
-          String(current.rows[0].minecraft_uuid).trim() === mojangProfile.uuid) {
+      if (oldName && oldName.toLowerCase() === requestedName.toLowerCase()) {
         await client.query("COMMIT");
         return out(res,200,{ok:true,unchanged:true,userId:targetUserId,username:oldName});
       }
       const saved = await client.query(
-        "INSERT INTO public.minecraft_pass_profiles(user_id,minecraft_username,minecraft_uuid,last_changed_at,updated_at) "+
-        "VALUES($1,$2,$3,now(),now()) ON CONFLICT(user_id) DO UPDATE SET minecraft_username=EXCLUDED.minecraft_username,"+
-        "minecraft_uuid=EXCLUDED.minecraft_uuid,last_changed_at=now(),updated_at=now() "+
-        "RETURNING minecraft_username,last_changed_at",
-        [targetUserId,mojangProfile.username,mojangProfile.uuid]
+        "INSERT INTO public.minecraft_pass_profiles(user_id,minecraft_username,minecraft_uuid,last_changed_at,updated_at) " +
+        "VALUES($1,$2,NULL,now(),now()) ON CONFLICT(user_id) DO UPDATE SET minecraft_username=EXCLUDED.minecraft_username," +
+        "minecraft_uuid=NULL,last_changed_at=now(),updated_at=now() RETURNING minecraft_username,last_changed_at",
+        [targetUserId,requestedName]
       );
       await client.query(
         "INSERT INTO public.audit_logs(actor_user_id,action,entity_type,entity_id,details) VALUES($1,'admin_minecraft_nickname_changed','minecraft_pass_profile',$2,$3::jsonb)",
@@ -4181,10 +4121,8 @@ async function main(req,res,forcedPath) {
         nextChangeAt:new Date(new Date(saved.rows[0].last_changed_at).getTime()+72*60*60*1000).toISOString()});
     } catch (error) {
       try { await client.query("ROLLBACK"); } catch (_) {}
-      if (error && error.code === "23505") {
-        return out(res,409,{error:error.constraint==="minecraft_pass_profiles_uuid_key"?
-          "minecraft_account_already_linked":"minecraft_nickname_already_linked"});
-      }
+      if (error && error.code === "23505")
+        return out(res,409,{error:"minecraft_nickname_already_linked"});
       throw error;
     } finally { client.release(); }
   }
