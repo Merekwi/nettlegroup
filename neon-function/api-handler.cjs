@@ -2649,6 +2649,9 @@ async function runCalendarClockTick(delivery) {
 }
 
 async function main(req,res,forcedPath) {
+  // Neon may invoke the function without a Node-style headers object on internal calls.
+  // Normalize it once so CORS and authentication checks can safely inspect headers.
+  if (!req.headers || typeof req.headers !== "object") req.headers = Object.create(null);
   const path = forcedPath || (new URL(req.url,"https://localhost").pathname.replace(/\/+$/,"") || "/");
   setCors(req,res);
   if (req.method === "OPTIONS") {
