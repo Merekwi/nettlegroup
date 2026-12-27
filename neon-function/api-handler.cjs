@@ -1302,8 +1302,11 @@ const SUPPORT_PROJECT_LABELS = Object.freeze({
   springvision:"SpringVision",
   znarium:"Знариум",
   pokazateli:"Показатели",
-  "rbc-agency":"RBC Agency",
+  "rbc-agency":"RBN Agency",
   "ro-avia":"RO-AVIA",
+  "royal-flight":"Royal Alliance",
+  "presidential-simulator":"Presidential Simulator",
+  econscope:"EconScope",
   ubm:"UBM"
 });
 function supportProjectLabel(slug) {
