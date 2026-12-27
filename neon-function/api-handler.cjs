@@ -18,6 +18,7 @@ const pool = new Pool({
 });
 const GAME_ORIGIN = process.env.PRESIDENTIAL_GAME_ORIGIN || "https://merekwi.github.io";
 const VPN_ORIGIN = process.env.VPN_ORIGIN || "https://vpn.nettlegroup.space";
+const SUPPORT_ORIGIN = process.env.SUPPORT_ORIGIN || "https://support.nettlegroup.space";
 const PAGES_ORIGIN = "https://merekwi.github.io";
 const presidentialPool = process.env.PRESIDENTIAL_DATABASE_URL ? new Pool({
   connectionString: process.env.PRESIDENTIAL_DATABASE_URL,
@@ -1282,7 +1283,7 @@ function vpnMiniAppUrl(section) {
 function vpnMiniAppKeyboard(section) {
   return {inline_keyboard:[
     [{text:"Открыть NettleVPN",web_app:{url:vpnMiniAppUrl(section)}}],
-    [{text:"Поддержка",url:VPN_ORIGIN+"/support.html"}]
+    [{text:"Поддержка",url:SUPPORT_ORIGIN+"/?project=nettlevpn"}]
   ]};
 }
 async function supportBotSend(token,chatId,message,replyMarkup) {
@@ -1709,7 +1710,7 @@ async function processSupportTelegramUpdate(update,config) {
     return;
   }
   if(/^\/support(?:@\w+)?$/i.test(text)) {
-    await supportBotSend(config.token,chatId,"Открой поддержку NettleVPN. Обращения и переписка доступны в мини-приложении.",vpnMiniAppKeyboard("support"));
+    await supportBotSend(config.token,chatId,"Открой общую поддержку Nettle Group. Для NettleVPN выбери тег проекта в форме.",{inline_keyboard:[[{text:"Открыть поддержку",url:SUPPORT_ORIGIN+"/?project=nettlevpn"}]]});
     return;
   }
   if(/^\/help(?:@\w+)?$/i.test(text)) {
@@ -1727,7 +1728,7 @@ async function processSupportTelegramUpdate(update,config) {
   }
   const linked=await pool.query("SELECT user_id FROM public.vpn_support_telegram_chats WHERE telegram_chat_id=$1 AND telegram_user_id=$2",[chatId,telegramUserId]);
   if(!linked.rowCount) {
-    await supportBotSend(config.token,chatId,"Сначала подключи Telegram к аккаунту: "+VPN_ORIGIN+"/support.html");
+    await supportBotSend(config.token,chatId,"Сначала подключи Telegram к аккаунту: "+SUPPORT_ORIGIN+"/?project=nettlevpn");
     return;
   }
   const userId=linked.rows[0].user_id;
@@ -5770,7 +5771,7 @@ async function main(req,res,forcedPath) {
         const config=await loadSupportBotConfig();
         const chat=await pool.query("SELECT telegram_chat_id FROM public.vpn_support_telegram_chats WHERE user_id=$1",[ticket.user_id]);
         if(config&&chat.rowCount) {
-          await supportBotSend(config.token,chat.rows[0].telegram_chat_id,"Ответ поддержки Nettle Group по обращению "+ticket.ticket_code+":\n\n"+body+"\n\nОтветить можно в чате поддержки NettleVPN: "+VPN_ORIGIN+"/support.html");
+          await supportBotSend(config.token,chat.rows[0].telegram_chat_id,"Ответ поддержки Nettle Group по обращению "+ticket.ticket_code+":\n\n"+body+"\n\nОтветить можно в общей поддержке Nettle Group: "+SUPPORT_ORIGIN+"/?project=nettlevpn");
           telegramNotified=true;
         }
       }
