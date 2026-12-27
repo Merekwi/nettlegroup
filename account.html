@@ -416,7 +416,10 @@
    const data=await api("/api/session");
    if(!data.authenticated){currentUser=null;$("loginPanel").classList.remove("account-hidden");$("dashboard").classList.add("account-hidden");return}
    currentUser=data.user;
-   if(new URLSearchParams(location.search).get("support_return")==="1"){
+   const pageQuery=new URLSearchParams(location.search);
+   if(pageQuery.get("support_return")==="1")sessionStorage.setItem("ng_support_return","1");
+   if(sessionStorage.getItem("ng_support_return")==="1"){
+     sessionStorage.removeItem("ng_support_return");
      location.replace("https://support.nettlegroup.space/?session=refreshed");
      return;
    }
