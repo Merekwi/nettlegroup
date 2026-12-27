@@ -2663,12 +2663,14 @@ async function main(req,res,forcedPath) {
 
 
   // Read-only pass verification for the Minecraft server mod.
-  if ((path === "/api/minecraft/pass/check" || path === "/api/pass/check" || path === "/api/minecraft/check") && req.method === "GET") {
+  if ((path === "/api/minecraft/pass/check" || path === "/api/pass/check" ||
+       path === "/api/minecraft/check" || path === "/api/check-pass") &&
+      (req.method === "GET" || req.method === "POST")) {
     const expectedKey = String(process.env.MINECRAFT_API_KEY || "");
     if (!expectedKey) return out(res,503,{error:"minecraft_api_not_configured"});
     const authorization = String(req.headers.authorization || "");
     const bearer = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
-    const suppliedKey = bearer || String(req.headers["x-nettle-api-key"] || "");
+    const suppliedKey = bearer || String(req.headers["x-nettle-api-key"] || req.headers["x-api-key"] || "");
     const expectedBuffer = Buffer.from(expectedKey, "utf8");
     const suppliedBuffer = Buffer.from(suppliedKey, "utf8");
     if (!suppliedKey || expectedBuffer.length !== suppliedBuffer.length ||
@@ -2676,8 +2678,12 @@ async function main(req,res,forcedPath) {
       return out(res,401,{error:"minecraft_api_unauthorized"});
     }
     const url = new URL(req.url, "https://api.nettlegroup.space");
-    const username = txt(url.searchParams.get("username") || url.searchParams.get("nickname") || url.searchParams.get("nick"), 16);
-    const playerUuid = normalizeMinecraftUuid(url.searchParams.get("uuid") || "");
+    const body = req.method === "POST" ? await readBody(req) : {};
+    const username = txt(body.username || body.nickname || body.nick || body.playerName ||
+      url.searchParams.get("username") || url.searchParams.get("nickname") ||
+      url.searchParams.get("nick") || url.searchParams.get("playerName"), 16);
+    const playerUuid = normalizeMinecraftUuid(body.uuid || body.playerUuid || url.searchParams.get("uuid") ||
+      url.searchParams.get("playerUuid") || "");
     if (!/^[A-Za-z0-9_]{3,16}$/.test(username) || !playerUuid)
       return out(res,400,{error:"username_and_valid_uuid_required",allowed:false});
     const profile = await pool.query(
