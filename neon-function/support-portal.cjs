@@ -1,4 +1,4 @@
-const html = String.raw\`<!doctype html>
+const html = String.raw`<!doctype html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
@@ -216,5 +216,5 @@ checkSession();
 setInterval(async()=>{if(document.visibilityState!=="visible"||!state.user||state.sending)return;try{await loadTickets()}catch(_){}},20000);
 })();
 </script>
-</body></html>\`;
+</body></html>`;
 module.exports = html;
