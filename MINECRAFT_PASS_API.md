@@ -4,9 +4,9 @@ The Minecraft server uses the same NettleGroup database and the existing `palitr
 
 ## Server check
 
-`GET https://api.nettlegroup.space/api/minecraft/pass/check`
+`GET` or `POST https://api.nettlegroup.space/api/minecraft/pass/check`
 
-Required query parameters:
+For `GET`, pass the values as query parameters. For `POST`, send JSON in the request body. In both cases:
 
 - `username`: player's current Minecraft Java username.
 - `uuid`: UUID obtained by the server from the authenticated Minecraft profile. It may be sent with or without hyphens.
@@ -14,7 +14,7 @@ Required query parameters:
 Required header:
 
 ```http
-Authorization: Bearer <MINECRAFT_API_KEY>
+Authorization: Bearer <MINECRAFT_API_KEY>\n\n# Alternative: X-Nettle-API-Key: <MINECRAFT_API_KEY>
 ```
 
 Successful response:
@@ -30,7 +30,7 @@ Successful response:
 
 A denied response has `allowed: false` and one of these reasons: `nickname_not_registered`, `minecraft_identity_mismatch`, or `no_active_pass`. API authentication failures are HTTP 401; missing server configuration is HTTP 503. The server mod must fail closed when it cannot verify access.
 
-Compatibility aliases are also available at `/api/pass/check` and `/api/minecraft/check`.
+For `POST`, the JSON body is `{\"username\":\"ExamplePlayer\",\"uuid\":\"<32-hex-uuid>\"}`. Compatibility aliases are also available at `/api/pass/check`, `/api/minecraft/check`, and `/api/check-pass`.
 
 ## Player profile
 
